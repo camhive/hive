@@ -133,6 +133,21 @@ func (w *Watchdog) State() State {
 	return w.state
 }
 
+// ArchivePresent says whether the archive is there now, from a fresh
+// look rather than the last check's verdict: its mount point mounted and
+// its root present, on the device first seen (#172's "storage gone"). The
+// retention sweep asks before it judges free space (#184 review); an
+// episode that began for another reason does not hide the answer.
+func (w *Watchdog) ArchivePresent() bool {
+	w.checking.Lock()
+	defer w.checking.Unlock()
+	var r reading
+	r.dev, r.root = w.o.StatDev(w.o.ArchiveDir)
+	r.mounted = w.o.MountPoint == "" || w.o.Mounted(w.o.MountPoint)
+	reason, _ := away(r, w.mem, w.o.MountPoint)
+	return reason == "" && r.root == nil
+}
+
 // Observe takes a failed write another part of the hive saw (the index,
 // the sealer): a disk's I/O or read-only error counts at the next check
 // as a failed probe of the database (SQLite's words) or of the archive.
@@ -386,9 +401,9 @@ func sqlite(err error) bool {
 	return strings.Contains(s, "disk i/o error") || strings.Contains(s, "database") || strings.Contains(s, "store:")
 }
 
-// judge is the verdict on one check: the first reason that holds, in the
-// order of the Reason constants, and what was seen.
-func judge(r reading, m memory, mountPoint string) (Reason, string) {
+// away is the verdict on the archive's presence alone: not mounted,
+// gone, or on another device than first seen; "" when it is there.
+func away(r reading, m memory, mountPoint string) (Reason, string) {
 	switch {
 	case !r.mounted:
 		return DiskNotMounted, mountPoint + " is not mounted: the archive would be written to the system disk"
@@ -396,6 +411,17 @@ func judge(r reading, m memory, mountPoint string) (Reason, string) {
 		return ArchiveMissing, r.root.Error()
 	case r.root == nil && m.seen && r.dev != m.dev:
 		return ArchiveChanged, fmt.Sprintf("the archive root is on device %#x, it was on %#x", r.dev, m.dev)
+	}
+	return "", ""
+}
+
+// judge is the verdict on one check: the first reason that holds, in the
+// order of the Reason constants, and what was seen.
+func judge(r reading, m memory, mountPoint string) (Reason, string) {
+	if reason, detail := away(r, m, mountPoint); reason != "" {
+		return reason, detail
+	}
+	switch {
 	case m.probe.confirmed():
 		return ArchiveUnwritable, m.probe.err.Error()
 	case m.store.confirmed():

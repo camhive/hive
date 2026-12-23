@@ -76,6 +76,20 @@ func (c *Condition) Begin(ctx context.Context, at time.Time, data any) {
 	c.observe(e)
 }
 
+// Adopt takes over an episode the last run left open (store.Events.Open):
+// it is open again without the observer being told, so a Begin continues
+// it and End closes it. An Event without an id adopts nothing; while an
+// episode is open Adopt does nothing.
+func (c *Condition) Adopt(e store.Event) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e.ID == 0 || c.open.ID != 0 {
+		return
+	}
+	e.End = time.Time{}
+	c.open = e
+}
+
 // End closes the open episode at `at`; with none open it does nothing. A
 // failed write is logged and the episode stays open for the next End.
 func (c *Condition) End(ctx context.Context, at time.Time) {

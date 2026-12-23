@@ -395,6 +395,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/me/outages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The signed-in account's open outages (#175) */
+        get: operations["getMeOutages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/outages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One of the signed-in account's outages, open or ended (the page an acknowledge link opens) */
+        get: operations["getMeOutagesById"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/outages/{id}/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge an outage - its reminders stop, its recovery is still told; twice, or after its end, changes nothing */
+        post: operations["postMeOutagesAck"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/mutes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The signed-in account's active mutes, the soonest end first (#175) */
+        get: operations["getMeMutes"];
+        put?: never;
+        /** Mute notifications until a time, at most 14 days ahead; a camera needs its hive, the hive must be the account's */
+        post: operations["postMeMutes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/me/mutes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** End an active mute now; its summary follows within a minute */
+        delete: operations["deleteMeMutesById"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/push": {
         parameters: {
             query?: never;
@@ -1075,7 +1161,7 @@ export interface components {
         Error: {
             error: {
                 /** @enum {string} */
-                code: "bad_json" | "invalid" | "weak_password" | "invalid_credentials" | "locked" | "email_unverified" | "account_disabled" | "bad_code" | "unauthenticated" | "mfa_required" | "totp_state" | "csrf" | "not_found" | "rate_limited" | "bad_key" | "already_claimed" | "unknown_code" | "renewal_refused" | "hive_offline" | "owner_only" | "member_state" | "hive_state" | "plan_limit" | "bad_invitation" | "wrong_account" | "promo_invalid" | "promo_redeemed" | "hive_unreachable" | "hive_not_ready" | "hive_error" | "push_not_configured" | "push_endpoint" | "grant_end_past" | "grant_end_far" | "internal";
+                code: "bad_json" | "invalid" | "weak_password" | "invalid_credentials" | "locked" | "email_unverified" | "account_disabled" | "bad_code" | "unauthenticated" | "mfa_required" | "totp_state" | "csrf" | "not_found" | "rate_limited" | "bad_key" | "already_claimed" | "unknown_code" | "renewal_refused" | "hive_offline" | "owner_only" | "member_state" | "hive_state" | "plan_limit" | "bad_invitation" | "wrong_account" | "promo_invalid" | "promo_redeemed" | "hive_unreachable" | "hive_not_ready" | "hive_error" | "push_not_configured" | "push_endpoint" | "grant_end_past" | "grant_end_far" | "mute_too_long" | "internal";
                 message: string;
             };
         };
@@ -1220,29 +1306,57 @@ export interface components {
              */
             relay_domain?: string;
         };
-        NotifyToggle: {
+        NotifyKind: {
             email: boolean;
             push: boolean;
             /**
-             * @description When the group's notifications go out (#157). Motion: each episode, one digest per hive and local hour or day with motion, or none (the episodes stay on the hive's timeline and in the counts). Offline and storage are always immediate; any other mode for them is 422 invalid. Absent on PUT: the stored mode stays
+             * @description How often an open outage reminds until it ends or is acknowledged (#175): once (no reminders), escalating (30 and 60 min after the first notification, then every 6 h), or a flat interval. Only hive.offline, camera.offline, recording.stopped and storage.low remind (storage.low only from hives that send its end, storage.ok); any other value than once on another kind is 400 invalid. New accounts: escalating, daily for storage.low; accounts from before #175: once
+             * @enum {string}
+             */
+            repeat: "once" | "escalating" | "30m" | "1h" | "6h" | "daily";
+        };
+        /** @deprecated */
+        NotifyLegacyToggle: {
+            email: boolean;
+            push: boolean;
+            /**
+             * @description motion only
              * @enum {string}
              */
             mode?: "immediate" | "hourly" | "daily" | "quiet";
         };
-        /** @description The signed-in account's notification preferences (ADR-0021); a camera without an entry gets motion on with a 10-minute cooldown */
+        /** @description The signed-in account's notification preferences (ADR-0021, settings per kind since #175); a camera without an entry gets motion on with a 10-minute cooldown */
         NotificationSettings: {
             /**
              * @description IANA zone for times in notifications and for quiet hours; the app sends the browser's. Before the first save: Europe/Berlin for German accounts, else UTC
              * @example Europe/Berlin
              */
             time_zone: string;
-            events: {
-                offline: components["schemas"]["NotifyToggle"];
-                /** @description storage.low, disk.failing, disk.failed (hives before 0.1.11), and recording.stopped with recording.resumed (#172): the hive stopped recording, told at once and never in a digest; recording again on the channels the stop went out on */
-                storage: components["schemas"]["NotifyToggle"];
-                motion: components["schemas"]["NotifyToggle"];
+            /** @description Channels and cadence per kind. Recoveries (back online, recording again, storage fine again) follow their outage's row on the channels it went out on; disk.failed (hives before 0.1.11) follows recording.stopped; camera.recovered camera.degraded; digests and the cap notice motion */
+            kinds: {
+                "hive.offline": components["schemas"]["NotifyKind"];
+                "camera.offline": components["schemas"]["NotifyKind"];
+                "recording.stopped": components["schemas"]["NotifyKind"];
+                "storage.low": components["schemas"]["NotifyKind"];
+                "disk.failing": components["schemas"]["NotifyKind"];
+                "camera.degraded": components["schemas"]["NotifyKind"];
+                motion: components["schemas"]["NotifyKind"];
             };
-            /** @description A daily window in which motion is not pushed but held for one digest when the window ends, and a motion digest due inside it waits for that end; offline and storage still go out. Absent or null for none */
+            /**
+             * @description When motion goes out (#157): each episode, one digest per hive and local hour or day with motion, or none (the episodes stay on the hive's timeline and in the counts). Outages and warnings are always immediate
+             * @enum {string}
+             */
+            motion_mode: "immediate" | "hourly" | "daily" | "quiet";
+            /**
+             * @deprecated
+             * @description The shape before #175, for installed apps that have not updated: one switch per group (offline shows camera.offline, storage recording.stopped, motion motion) and motion's mode. GET always has it. A PUT that has it is mapped: a group whose switches differ from what GET showed sets every kind of the group, a mode that differs sets motion_mode, and kinds or motion_mode it lacks come from the stored settings. Removed in the release after the one that ships #175
+             */
+            events?: {
+                offline: components["schemas"]["NotifyLegacyToggle"];
+                storage: components["schemas"]["NotifyLegacyToggle"];
+                motion: components["schemas"]["NotifyLegacyToggle"];
+            };
+            /** @description A daily window in which motion is not pushed but held for one digest when the window ends, and a motion digest due inside it waits for that end; the first notification of an outage and warnings still go out, reminders wait for the window's end (#175). Absent or null for none */
             quiet_hours?: null | {
                 /** @example 22:00 */
                 start: string;
@@ -1262,6 +1376,51 @@ export interface components {
                 episodes_week: number;
                 pushes_week: number;
             };
+        };
+        /** @description An outage episode as the signed-in account was told of it (#175): open until its recovery; its reminders stop when it is acknowledged */
+        Outage: {
+            /** @example ot_3f2a9c1d0b4e5a67 */
+            id: string;
+            /** @enum {string} */
+            kind: "hive.offline" | "camera.offline" | "recording.stopped" | "storage.low";
+            hive_id: string;
+            hive_name: string;
+            /** @description '' for the hive's own */
+            camera_id: string;
+            camera_name: string;
+            /** @description recording.stopped: why (disk_not_mounted, archive_missing, ...) */
+            reason?: string;
+            /**
+             * Format: date-time
+             * @description the hive's time
+             */
+            started_at: string;
+            /**
+             * Format: date-time
+             * @description absent while open
+             */
+            ended_at?: string;
+            /**
+             * Format: date-time
+             * @description absent until acknowledged
+             */
+            acknowledged_at?: string;
+            /** @description reminders sent so far */
+            reminders: number;
+        };
+        /** @description A silence until a time (#175): everything, or one kind, hive or camera (absent parts match all). Covered notifications are not sent; when it ends, one summary per hive tells the outages it covered */
+        Mute: {
+            /** @example mu_3f2a9c1d0b4e5a67 */
+            id: string;
+            /** @enum {string} */
+            kind?: "hive.offline" | "camera.offline" | "recording.stopped" | "storage.low" | "disk.failing" | "camera.degraded" | "motion";
+            hive_id?: string;
+            /** @description only with hive_id */
+            camera_id?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            until: string;
         };
         PushDevice: {
             id: string;
@@ -1909,8 +2068,133 @@ export interface operations {
                 };
             };
             400: components["responses"]["Error"];
-            /** @description a summary mode for offline or storage (invalid); only motion has one */
-            422: {
+        };
+    };
+    getMeOutages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description open outages, oldest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        outages: components["schemas"]["Outage"][];
+                    };
+                };
+            };
+        };
+    };
+    getMeOutagesById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the outage */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Outage"];
+                };
+            };
+            404: components["responses"]["Error"];
+        };
+    };
+    postMeOutagesAck: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Requested-With"?: components["parameters"]["csrf"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the outage as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Outage"];
+                };
+            };
+            404: components["responses"]["Error"];
+        };
+    };
+    getMeMutes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description active mutes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        mutes: components["schemas"]["Mute"][];
+                    };
+                };
+            };
+        };
+    };
+    postMeMutes: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Requested-With"?: components["parameters"]["csrf"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: date-time */
+                    until: string;
+                    /** @enum {string} */
+                    kind?: "hive.offline" | "camera.offline" | "recording.stopped" | "storage.low" | "disk.failing" | "camera.degraded" | "motion";
+                    hive_id?: string;
+                    camera_id?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description muted */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Mute"];
+                };
+            };
+            /** @description invalid (scope) or mute_too_long (an end in the past or more than 14 days ahead) */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1918,6 +2202,29 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+        };
+    };
+    deleteMeMutesById: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Requested-With"?: components["parameters"]["csrf"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ended */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Error"];
         };
     };
     getMePush: {

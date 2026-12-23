@@ -143,6 +143,17 @@ const (
 	ErrCodeInternal    = "internal"
 )
 
+// IsErrorCode reports whether code is one of the codes above: a result
+// that carries one is the hive's own answer, anything else in Error was
+// made up on the way (the gateway's tunnel error or timeout).
+func IsErrorCode(code string) bool {
+	switch code {
+	case ErrCodeUnsupported, ErrCodeBadArgs, ErrCodeInvalid, ErrCodeNotFound, ErrCodeNotReady, ErrCodeInternal:
+		return true
+	}
+	return false
+}
+
 // Fail builds a failed Result.
 func Fail(code, message string) Result { return Result{Error: code, Message: message} }
 

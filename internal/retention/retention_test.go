@@ -70,7 +70,9 @@ type fixture struct {
 	now   time.Time
 	low   []int64 // storage.low notifications (free bytes)
 	ok    []int64 // sweeps that met the space target (free bytes)
+	off   int     // sweeps with the space rule switched off
 	lowMu sync.Mutex
+	away  bool // the archive is not there (Options.Present)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -127,6 +129,12 @@ func (f *fixture) sweeper(policy retention.Policy) *retention.Sweeper {
 			f.ok = append(f.ok, free)
 			f.lowMu.Unlock()
 		},
+		OnSpaceOff: func() {
+			f.lowMu.Lock()
+			f.off++
+			f.lowMu.Unlock()
+		},
+		Present:    func() bool { return !f.away },
 		ArchiveDir: "/archive",
 	})
 }
@@ -356,5 +364,45 @@ func TestSweepPrunesExportsBeforeDeletingFootageForSpace(t *testing.T) {
 	}
 	if got := f.fs.paths(); len(got) != 1 || got[0] != seg.Path {
 		t.Fatalf("footage deleted although exports freed the space: %v", got)
+	}
+}
+
+// While the archive is away (#172's storage gone: its disk unmounted, its
+// root missing or on another device) the space rule does not run (#184
+// review): free space would measure another disk, and a deletion would
+// only drop index rows. Neither storage.low nor its end is judged.
+func TestTheSpaceRuleJudgesNothingWhileTheArchiveIsAway(t *testing.T) {
+	f := newFixture(t)
+	f.add(t, "cam_a", 2*time.Hour, true)
+	f.away = true
+	for _, free := range []int64{1 << 40, 10} { // the system disk roomy, or full
+		f.fs.free = free
+		rep, err := f.sweeper(retention.Policy{MinFreeBytes: 1000}).Sweep(context.Background())
+		if err != nil || rep.BySpace != 0 {
+			t.Fatalf("free %d: %+v, %v", free, rep, err)
+		}
+	}
+	if len(f.ok) != 0 || len(f.low) != 0 {
+		t.Fatalf("judged while away: ok %v low %v", f.ok, f.low)
+	}
+	f.away, f.fs.free = false, 1<<40
+	if _, err := f.sweeper(retention.Policy{MinFreeBytes: 1000}).Sweep(context.Background()); err != nil || len(f.ok) != 1 {
+		t.Fatalf("back: ok %v, %v", f.ok, err)
+	}
+}
+
+// A space rule switched off (min_free_gb 0) says so at every sweep, so
+// an episode it left open ends (#184 review); it judges nothing.
+func TestASpaceRuleSwitchedOffSaysSoAtEverySweep(t *testing.T) {
+	f := newFixture(t)
+	f.add(t, "cam_a", 2*time.Hour, true)
+	f.fs.free = 10
+	for range 2 {
+		if rep, err := f.sweeper(retention.Policy{}).Sweep(context.Background()); err != nil || rep.BySpace != 0 {
+			t.Fatalf("%+v, %v", rep, err)
+		}
+	}
+	if f.off != 2 || len(f.ok) != 0 || len(f.low) != 0 {
+		t.Fatalf("off %d, ok %v, low %v", f.off, f.ok, f.low)
 	}
 }

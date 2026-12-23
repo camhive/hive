@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-type Listener = (e: { data?: { json: () => unknown }; notification?: FakeNotification; waitUntil: (p: Promise<unknown>) => void }) => void;
+type Listener = (e: { data?: { json: () => unknown }; notification?: FakeNotification; action?: string; waitUntil: (p: Promise<unknown>) => void }) => void;
 type FakeNotification = { data: unknown; close: () => void };
 
 /** Runs public/push-sw.js against a fake service worker global. */
@@ -63,5 +63,21 @@ describe("push service worker", () => {
     const none = loadWorker();
     await none.dispatch("notificationclick", { notification: { data: { path: "//evil.example/x" }, close } });
     expect(none.opened).toEqual(["https://app.camhive.app/"]); // only paths inside the app
+  });
+
+  it("offers I know on an outage that reminds and opens its acknowledge path (#175)", async () => {
+    const w = loadWorker();
+    const payload = { kind: "camera.offline", title: "Garage is offline", body: "Still, since 10:30 (2 h)", path: "/hives/hv_1?camera=cam_1", tag: "t", ack: "/outages/ot_1?ack=1", ack_label: "I know" };
+    await w.dispatch("push", { data: { json: () => payload } });
+    expect(w.shown[0]!.options).toMatchObject({ actions: [{ action: "ack", title: "I know" }], data: { path: payload.path, ack: payload.ack } });
+
+    const close = vi.fn();
+    await w.dispatch("notificationclick", { notification: { data: { path: payload.path, ack: payload.ack }, close }, action: "ack" });
+    await w.dispatch("notificationclick", { notification: { data: { path: payload.path, ack: payload.ack }, close }, action: "" });
+    expect(w.opened).toEqual(["https://app.camhive.app/outages/ot_1?ack=1", "https://app.camhive.app/hives/hv_1?camera=cam_1"]);
+
+    const plain = loadWorker();
+    await plain.dispatch("push", { data: { json: () => ({ title: "Motion", path: "/" }) } });
+    expect("actions" in plain.shown[0]!.options).toBe(false);
   });
 });

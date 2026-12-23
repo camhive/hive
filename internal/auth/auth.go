@@ -303,18 +303,68 @@ func (v *Verifier) SetKeys(keys Keys) {
 	v.keys = keys
 }
 
-// Revoke refuses tokens of a session until `until`, after which the entry
-// is dropped (tokens of that session have expired by then anyway).
-func (v *Verifier) Revoke(sessionID string, until time.Time) {
+// RevocationSlack is how long a revocation is kept after its `until`
+// before it is dropped. Tokens of the session are refused only until
+// `until`, so the slack changes no verdict; it keeps a clock that is
+// wrong by hours (a time zone taken for UTC, an RTC kept in local time:
+// at most 26 hours) and is then corrected from dropping a revocation for
+// good (#187). A clock that is days ahead is not covered; a longer slack
+// would only grow the stored set, which the hive rewrites on every new
+// revocation (an evicted online session is kept 15 minutes plus this).
+const RevocationSlack = 48 * time.Hour
+
+// Revoke refuses tokens of a session until `until` (the cloud sends the
+// session's expiry, so its tokens have expired by then anyway) and drops
+// entries past their until plus RevocationSlack. It reports whether the
+// set of revocations changed.
+func (v *Verifier) Revoke(sessionID string, until time.Time) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	now := v.now()
-	for id, t := range v.revoked {
-		if !t.After(now) {
+	changed := v.prune(v.now())
+	if old, ok := v.revoked[sessionID]; !ok || !old.Equal(until) {
+		v.revoked[sessionID] = until
+		changed = true
+	}
+	return changed
+}
+
+// RevokeAll adds many revocations at once (the hive's start-up), with one
+// pass over the set instead of one per entry.
+func (v *Verifier) RevokeAll(revoked map[string]time.Time) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for id, until := range revoked {
+		v.revoked[id] = until
+	}
+	v.prune(v.now())
+}
+
+// prune drops entries past their until plus RevocationSlack; v.mu held.
+func (v *Verifier) prune(now time.Time) bool {
+	dropped := false
+	for id, until := range v.revoked {
+		if !until.Add(RevocationSlack).After(now) {
 			delete(v.revoked, id)
+			dropped = true
 		}
 	}
-	v.revoked[sessionID] = until
+	return dropped
+}
+
+// Revocations returns the revocations the hive keeps (session id → until):
+// those not yet past their until plus RevocationSlack, for the hive to
+// store them across restarts.
+func (v *Verifier) Revocations() map[string]time.Time {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	now := v.now()
+	out := make(map[string]time.Time, len(v.revoked))
+	for id, until := range v.revoked {
+		if until.Add(RevocationSlack).After(now) {
+			out[id] = until
+		}
+	}
+	return out
 }
 
 // ErrRevoked means the session behind the token was revoked by the cloud.

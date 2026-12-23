@@ -31,7 +31,7 @@ var t0 = time.Date(2026, 11, 9, 10, 0, 0, 0, time.UTC)
 // segmentBytes is a segment as the engine writes it: one H.264 track,
 // seconds 1 s fragments of two half-second samples, an mtxi box when info
 // is given.
-func segmentBytes(t *testing.T, info *mtxi, seconds int) []byte {
+func segmentBytes(t testing.TB, info *mtxi, seconds int) []byte {
 	t.Helper()
 	return buildSegment(t, segmentSpec{info: info, seconds: seconds, gop: 1})
 }

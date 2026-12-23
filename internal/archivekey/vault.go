@@ -206,7 +206,10 @@ func (v *Vault) KeyFile() ([]byte, error) { return v.ring.file() }
 
 // Open opens a segment or export file: a plain one as it is, a sealed one
 // (archive.SealedExt) with the unlocked keys, or archive.ErrLocked. A plain
-// path whose file was just sealed opens the sealed file.
+// path whose file was just sealed opens the sealed file. A file that is not
+// there, plain or sealed, is fs.ErrNotExist whatever the state: a missing
+// file is not a locked archive, and the reader then looks for it in its
+// day directory (ADR-0009, #173).
 func (v *Vault) Open(path string) (archive.SegmentFile, error) {
 	if !archive.IsSealed(path) {
 		f, err := archive.OpenFile(path)
@@ -214,6 +217,9 @@ func (v *Vault) Open(path string) (archive.SegmentFile, error) {
 			return f, err
 		}
 		path += archive.SealedExt
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
 	}
 	v.mu.RLock()
 	defer v.mu.RUnlock()

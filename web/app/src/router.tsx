@@ -18,6 +18,7 @@ import { Invite } from "@/pages/Invite";
 import { Plan } from "@/pages/Plan";
 import { Activity } from "@/pages/Activity";
 import { Notifications } from "@/pages/Notifications";
+import { OutagePage } from "@/pages/Outage";
 
 const root = createRootRoute({ component: Shell });
 const home = createRoute({ getParentRoute: () => root, path: "/", component: Home });
@@ -73,6 +74,13 @@ const membersPage = createRoute({ getParentRoute: () => root, path: "/members", 
 const planPage = createRoute({ getParentRoute: () => root, path: "/plan", component: Plan });
 const activityPage = createRoute({ getParentRoute: () => root, path: "/activity", component: Activity });
 const notificationsPage = createRoute({ getParentRoute: () => root, path: "/notifications", component: Notifications });
+// An outage's page, where its notifications' "I know" lands (#175).
+const outagePage = createRoute({
+  getParentRoute: () => root,
+  path: "/outages/$id",
+  component: OutagePage,
+  validateSearch: (s: Record<string, unknown>): { ack?: boolean } => (s.ack === 1 || s.ack === "1" || s.ack === true ? { ack: true } : {}),
+});
 const hiveSharing = createRoute({ getParentRoute: () => root, path: "/hives/$id/sharing", component: HiveSharing });
 const hiveActivity = createRoute({ getParentRoute: () => root, path: "/hives/$id/activity", component: HiveActivity, validateSearch: activitySearch });
 const invite = createRoute({
@@ -82,7 +90,7 @@ const invite = createRoute({
   validateSearch: (s: Record<string, unknown>): { token?: string } => (typeof s.token === "string" ? { token: s.token } : {}),
 });
 
-export const routeTree = root.addChildren([home, register, confirm, login, forgot, reset, account, addHive, hiveSettings, hivePage, live, archive, camerasPage, membersPage, hiveSharing, hiveActivity, invite, planPage, activityPage, notificationsPage]);
+export const routeTree = root.addChildren([home, register, confirm, login, forgot, reset, account, addHive, hiveSettings, hivePage, live, archive, camerasPage, membersPage, hiveSharing, hiveActivity, invite, planPage, activityPage, notificationsPage, outagePage]);
 
 export function makeRouter(history?: Parameters<typeof createRouter>[0]["history"]) {
   return createRouter({ routeTree, history });

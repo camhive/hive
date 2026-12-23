@@ -137,3 +137,18 @@ func TestEventRoundTripAndEmptyPayloadErrors(t *testing.T) {
 		t.Fatalf("result without id: %v", err)
 	}
 }
+
+// #188 review: the cloud tells a hive's refusal from an error the gateway
+// made up on the way by the code alone.
+func TestIsErrorCodeKnowsOnlyTheHivesOwnCodes(t *testing.T) {
+	for _, code := range []string{protocol.ErrCodeUnsupported, protocol.ErrCodeBadArgs, protocol.ErrCodeInvalid, protocol.ErrCodeNotFound, protocol.ErrCodeNotReady, protocol.ErrCodeInternal} {
+		if !protocol.IsErrorCode(code) {
+			t.Errorf("%q must be a hive error code", code)
+		}
+	}
+	for _, made := range []string{"", "context deadline exceeded", "tunnel: connection closed", "bad command: x"} {
+		if protocol.IsErrorCode(made) {
+			t.Errorf("%q is no hive error code", made)
+		}
+	}
+}

@@ -387,3 +387,43 @@ func TestRunChecksAtStartAndEveryInterval(t *testing.T) {
 		t.Fatal("no check at the tick")
 	}
 }
+
+// #184 review: the retention sweep asks whether the archive is there
+// before it judges free space. The answer is a fresh look (no check's
+// lag), and an episode that began for another reason does not hide it.
+func TestArchivePresentLooksAfresh(t *testing.T) {
+	h := newHost(t)
+	mp := filepath.Dir(h.archive)
+	h.devs = map[string]uint64{h.archive: 0x811}
+	mounted := true
+	w := h.watchdog(func(o *recording.Options) {
+		o.MountPoint = mp
+		o.Mounted = func(string) bool { return mounted }
+	})
+	w.Check(context.Background())
+	if !w.ArchivePresent() {
+		t.Fatal("a mounted archive is not present")
+	}
+	mounted = false
+	if w.ArchivePresent() {
+		t.Fatal("unmounted, before the next check: present")
+	}
+	mounted = true
+	h.devs[h.archive] = 0xb302
+	if w.ArchivePresent() {
+		t.Fatal("on another device: present")
+	}
+	h.devs[h.archive] = 0x811
+	if err := os.RemoveAll(h.archive); err != nil {
+		t.Fatal(err)
+	}
+	if w.ArchivePresent() {
+		t.Fatal("its root gone: present")
+	}
+	if err := os.MkdirAll(h.archive, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if !w.ArchivePresent() {
+		t.Fatal("back: not present")
+	}
+}

@@ -16,14 +16,36 @@ type CloudState struct {
 	s *Store
 }
 
+const putCloudState = `INSERT INTO cloud_state (key, value_json, updated_at) VALUES (?,?,?)
+		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+
 // Put replaces the document under key.
 func (r *CloudState) Put(ctx context.Context, key string, value json.RawMessage) error {
 	if !json.Valid(value) {
 		return errors.New("store: cloud state must be valid JSON")
 	}
-	_, err := r.s.db.ExecContext(ctx, `INSERT INTO cloud_state (key, value_json, updated_at) VALUES (?,?,?)
-		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-		key, string(value), ts(time.Now()))
+	_, err := r.s.db.ExecContext(ctx, putCloudState, key, string(value), ts(time.Now()))
+	return err
+}
+
+// PutDurable is Put that returns only once the write is on disk: the store
+// runs WAL with synchronous NORMAL, where a power cut may lose the last
+// commits; this one commits with synchronous FULL on the store's single
+// connection (the hive's revocations, #187).
+func (r *CloudState) PutDurable(ctx context.Context, key string, value json.RawMessage) error {
+	if !json.Valid(value) {
+		return errors.New("store: cloud state must be valid JSON")
+	}
+	conn, err := r.s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `PRAGMA synchronous = FULL`); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, putCloudState, key, string(value), ts(time.Now()))
+	_, _ = conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA synchronous = NORMAL`) // failing, it only stays slower
 	return err
 }
 

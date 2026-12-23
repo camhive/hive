@@ -121,3 +121,61 @@ func TestAnInstantaneousEventEndsWhereItBegan(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// The hive's storage.low survives a restart (ADR-0021 amendment
+// 2026-12-22): CloseOpen leaves the kinds it is told to keep, and Open
+// finds the newest open one.
+func TestCloseOpenKeepsTheKindsItIsToldAndOpenFindsThem(t *testing.T) {
+	ctx := context.Background()
+	ev := open(t).Events()
+	_, _ = ev.Begin(ctx, store.Event{Camera: "cam_a", Kind: "motion", At: t0})
+	low, _ := ev.Begin(ctx, store.Event{Kind: "storage.low", At: t0.Add(time.Second)})
+	if n, err := ev.CloseOpen(ctx, "storage.low"); err != nil || n != 1 {
+		t.Fatalf("closed %d, err %v", n, err)
+	}
+	got, ok, err := ev.Open(ctx, "", "storage.low")
+	if err != nil || !ok || got.ID != low || !got.At.Equal(t0.Add(time.Second)) || !got.End.IsZero() {
+		t.Fatalf("open storage.low = %+v %v %v", got, ok, err)
+	}
+	if _, ok, err := ev.Open(ctx, "cam_a", "motion"); ok || err != nil {
+		t.Fatalf("the closed motion is open: %v %v", ok, err)
+	}
+	_ = ev.End(ctx, low, t0.Add(time.Hour))
+	if _, ok, _ := ev.Open(ctx, "", "storage.low"); ok {
+		t.Fatal("an ended storage.low is open")
+	}
+}
+
+// The health monitor asks at a start whether the last run told a camera
+// offline (#184 review): Latest finds a camera's newest Event of the given
+// kinds, and nothing for another camera or other kinds.
+func TestLatestFindsACamerasNewestEventOfTheKinds(t *testing.T) {
+	ctx := context.Background()
+	ev := open(t).Events()
+	for i, k := range []string{"camera.online", "camera.offline", "motion"} {
+		if _, err := ev.Append(ctx, store.Event{Camera: "cam_a", Kind: k, At: t0.Add(time.Duration(i) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _ = ev.Append(ctx, store.Event{Camera: "cam_b", Kind: "camera.online", At: t0.Add(time.Hour)})
+	e, ok, err := ev.Latest(ctx, "cam_a", "camera.online", "camera.offline")
+	if err != nil || !ok || e.Kind != "camera.offline" || !e.At.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("latest = %+v, %v, %v", e, ok, err)
+	}
+	if _, ok, _ := ev.Latest(ctx, "cam_c", "camera.online", "camera.offline"); ok {
+		t.Fatal("a camera without events has a latest one")
+	}
+}
+
+// Latest goes by the order the Events were written, not by their times
+// (#184 review 2): after a clock stepped back, the camera.online written
+// last is the newest, though stamped earlier than the camera.offline.
+func TestLatestFollowsTheWriteOrderNotAClockSteppedBack(t *testing.T) {
+	ctx := context.Background()
+	ev := open(t).Events()
+	_, _ = ev.Append(ctx, store.Event{Camera: "cam_a", Kind: "camera.offline", At: t0.Add(time.Hour)})
+	_, _ = ev.Append(ctx, store.Event{Camera: "cam_a", Kind: "camera.online", At: t0}) // the clock stepped back
+	if e, ok, err := ev.Latest(ctx, "cam_a", "camera.online", "camera.offline"); err != nil || !ok || e.Kind != "camera.online" {
+		t.Fatalf("latest = %+v, %v, %v", e, ok, err)
+	}
+}

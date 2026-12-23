@@ -30,6 +30,16 @@ type Event struct {
 	Data   json.RawMessage // {"stream": "main"} for the stream that flipped
 }
 
+// Retired is a camera the hive stopped watching while it was offline, or
+// before it was seen online since the start: the owner disabled or removed
+// it (ADR-0021 amendment 2026-12-22). It carries the camera id only, so
+// the cloud can end the camera's Outage without learning anything else.
+type Retired struct {
+	Camera string
+	At     time.Time
+	Reason string // disabled | removed
+}
+
 // StreamHealth is the state of one stream.
 type StreamHealth struct {
 	Stream        string    `json:"stream"`
@@ -51,6 +61,12 @@ type CameraHealth struct {
 	Care    *CareSummary            `json:"care,omitempty"` // camera care (#163), filled by the API
 }
 
+// FirstConnectGrace is how long a stream not yet seen online in this run
+// may fail before it is told offline: at a start or an enable the engine
+// is still connecting, which takes a few seconds and longer on a small
+// computer with several cameras (#184 review 2).
+const FirstConnectGrace = 30 * time.Second
+
 // Options tune the monitor.
 type Options struct {
 	Interval     time.Duration // poll period; default 5s
@@ -60,7 +76,15 @@ type Options struct {
 	// OnSample sees every poll of every stream (camera care, #163). It
 	// runs under the Monitor's lock: keep it short, never call back.
 	OnSample func(Sample)
-	Logger   *slog.Logger
+	// OnRetired sees a camera disabled or removed while not online; it runs
+	// after the poll, outside the Monitor's lock.
+	OnRetired func(Retired)
+	// OfflineTold says whether the last run told the cloud that a camera
+	// was offline and never told it back online (the last stored camera
+	// event). It is asked once per camera, the first time this run sees it
+	// enabled, under the Monitor's lock; nil: never.
+	OfflineTold func(camera string) bool
+	Logger      *slog.Logger
 }
 
 // Monitor polls and remembers.
@@ -76,11 +100,22 @@ type Monitor struct {
 type camState struct {
 	enabled bool
 	streams map[string]*streamState
+	// toldAtStart: the last run told this camera offline (OfflineTold);
+	// its main stream starts as told, once.
+	toldAtStart bool
 }
 
 type streamState struct {
 	StreamHealth
-	failures   int
+	failures int
+	// told: the stream's being offline is told (camera.offline for the
+	// main stream) until it is online again. A new stream is not told: a
+	// camera enabled again, added, or down since the start is told offline
+	// once it fails OfflineAfter polls, as one that went down (#184 review).
+	told bool
+	// seen: online at least once since this run made it; until then a
+	// failure counts only after FirstConnectGrace from Since (its start).
+	seen       bool
 	lastBytes  int64
 	lastSample time.Time
 }
@@ -101,6 +136,12 @@ func New(store CameraLister, engine video.Engine, opts Options) *Monitor {
 	}
 	if opts.OnSample == nil {
 		opts.OnSample = func(Sample) {}
+	}
+	if opts.OnRetired == nil {
+		opts.OnRetired = func(Retired) {}
+	}
+	if opts.OfflineTold == nil {
+		opts.OfflineTold = func(string) bool { return false }
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
@@ -132,6 +173,7 @@ func (m *Monitor) Poll(ctx context.Context) error {
 	}
 	now := m.opts.Now()
 	var events []Event
+	var retired []Retired
 	m.mu.Lock()
 	seen := map[string]bool{}
 	for _, c := range cams {
@@ -139,37 +181,59 @@ func (m *Monitor) Poll(ctx context.Context) error {
 		seen[id] = true
 		cs := m.cams[id]
 		if cs == nil {
-			cs = &camState{streams: map[string]*streamState{}}
+			cs = &camState{streams: map[string]*streamState{}, toldAtStart: c.Enabled && m.opts.OfflineTold(id)}
 			m.cams[id] = cs
+		}
+		if cs.enabled && !c.Enabled && !cs.mainOnline() {
+			retired = append(retired, Retired{Camera: id, At: now, Reason: "disabled"})
 		}
 		cs.enabled = c.Enabled
 		if !c.Enabled {
 			cs.streams = map[string]*streamState{} // silent: disabling is not an outage
+			cs.toldAtStart = false
 			continue
 		}
 		for name := range c.Streams {
 			events = append(events, m.pollStream(ctx, cs, id, string(name), now)...)
 		}
 	}
-	for id := range m.cams {
-		if !seen[id] {
-			delete(m.cams, id)
-		}
-	}
+	retired = append(retired, m.forget(seen, now)...)
 	m.mu.Unlock()
 	for _, e := range events {
 		m.opts.OnEvent(e)
 	}
+	for _, r := range retired {
+		m.opts.OnRetired(r)
+	}
 	return nil
+}
+
+// forget drops the cameras the store no longer lists and returns those
+// removed while enabled and not online. The caller holds the lock.
+func (m *Monitor) forget(seen map[string]bool, now time.Time) []Retired {
+	var out []Retired
+	for id, cs := range m.cams {
+		if seen[id] {
+			continue
+		}
+		if cs.enabled && !cs.mainOnline() {
+			out = append(out, Retired{Camera: id, At: now, Reason: "removed"})
+		}
+		delete(m.cams, id)
+	}
+	return out
+}
+
+// mainOnline reports whether the camera's main stream is online: a camera
+// that is not may have an open camera.offline Outage in the cloud.
+func (cs *camState) mainOnline() bool {
+	ss := cs.streams["main"]
+	return ss != nil && ss.Online
 }
 
 // pollStream updates one stream and returns the events it caused.
 func (m *Monitor) pollStream(ctx context.Context, cs *camState, cam, stream string, now time.Time) []Event {
-	ss := cs.streams[stream]
-	if ss == nil {
-		ss = &streamState{StreamHealth: StreamHealth{Stream: stream, Since: now}}
-		cs.streams[stream] = ss
-	}
+	ss := cs.stream(stream, now)
 	st, err := m.engine.Status(ctx, video.CameraID(cam), video.Stream(stream))
 	ok := err == nil && st.Ready
 	m.opts.OnSample(Sample{Camera: cam, Stream: stream, At: now, Ready: ok, Status: st, Err: err})
@@ -180,7 +244,7 @@ func (m *Monitor) pollStream(ctx context.Context, cs *camState, cam, stream stri
 	}
 	// Camera-level events follow the main stream; sub streams change silently.
 	if ok {
-		ss.failures = 0
+		ss.failures, ss.told, ss.seen = 0, false, true
 		ss.updateCounters(st, now)
 		if !ss.Online {
 			ss.Online, ss.Since = true, now
@@ -190,15 +254,38 @@ func (m *Monitor) pollStream(ctx context.Context, cs *camState, cam, stream stri
 		}
 		return nil
 	}
-	ss.failures++
-	if ss.Online && ss.failures >= m.opts.OfflineAfter {
-		ss.Online, ss.Since = false, now
-		ss.BitrateKbps = 0
-		if stream == "main" {
-			return []Event{{Kind: "camera.offline", Camera: cam, At: now, Data: streamData(stream)}}
+	return ss.failed(cam, m.opts.OfflineAfter, now)
+}
+
+// stream returns the camera's state of a stream, new when there is none.
+func (cs *camState) stream(name string, now time.Time) *streamState {
+	ss := cs.streams[name]
+	if ss == nil {
+		ss = &streamState{StreamHealth: StreamHealth{Stream: name, Since: now}}
+		if name == "main" {
+			ss.told, cs.toldAtStart = cs.toldAtStart, false
 		}
+		cs.streams[name] = ss
 	}
-	return nil
+	return ss
+}
+
+// failed counts a bad poll: after `after` in a row the stream is offline,
+// told once (camera.offline for the main stream); a stream never seen
+// online not before FirstConnectGrace from its start.
+func (ss *streamState) failed(cam string, after int, now time.Time) []Event {
+	ss.failures++
+	if ss.told || ss.failures < after || !ss.seen && now.Sub(ss.Since) < FirstConnectGrace {
+		return nil
+	}
+	if ss.Online {
+		ss.Online, ss.Since = false, now
+	}
+	ss.told, ss.BitrateKbps = true, 0
+	if ss.Stream != "main" {
+		return nil
+	}
+	return []Event{{Kind: "camera.offline", Camera: cam, At: now, Data: streamData(ss.Stream)}}
 }
 
 func (ss *streamState) updateCounters(st video.Status, now time.Time) {

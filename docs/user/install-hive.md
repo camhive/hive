@@ -119,6 +119,13 @@ Everything the hive owns is under the data directory: `hive.yaml`
 (configuration), `hive.key` (its identity, never share it), `hive.db`,
 `archive/`, `exports/`, `logs/hive.log`, `engine/` (MediaMTX config and log).
 
+`archive/` holds a folder per camera and stream, and in each a folder per
+day (`2026-12-21`, the hive's local date) with that day's recordings, plain
+MP4 files any player opens (`.mp4.age` with archive encryption on). The
+recording being made lies beside the day folders until it is finished; an
+updated hive moves the recordings of older versions into day folders 15
+minutes after it starts. To keep a day's footage, copy its folder.
+
 ### Replace the disk
 
 When the disk is failing (the app shows a banner, see

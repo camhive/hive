@@ -64,15 +64,17 @@ zurück. Ein erneutes Upgrade stellt alles wieder her. Sie erhalten Hinweise 14,
 ## Benachrichtigungen
 
 Camhive benachrichtigt den Besitzer eines Hives, wenn etwas Aufmerksamkeit
-braucht. Öffnen Sie *Konto* → *Benachrichtigungen*, um zu wählen, was Sie wie
-erreicht.
+braucht. Öffnen Sie *Konto* → *Benachrichtigungen*, um für jede Art zu
+wählen, ob sie per E-Mail, per Push oder beides kommt, und bei Ausfällen, ob
+sie Sie erinnert. Die Liste enthält auch *Aufnahme gestoppt*, *Festplatte
+versagt* und *Kamera braucht Aufmerksamkeit* (siehe [Fehlerbehebung](troubleshooting.md)).
 
 | Ereignis | Wann es gesendet wird | Standard |
 |---|---|---|
 | Eine Kamera ist offline | wenn sie 3 Minuten lang kein Video gesendet hat; eine Kamera, die innerhalb dieser Zeit zurück ist, löst nichts aus | E-Mail und Push |
 | Ein Hive ist nicht erreichbar | wenn er 5 Minuten lang von Camhive getrennt war (Stromausfall, Internet weg) | E-Mail und Push |
 | Wieder online | nach einer Offline-Benachrichtigung, wenn die Kamera oder der Hive zurück ist, auf denselben Kanälen | wie die Offline-Benachrichtigung |
-| Wenig Speicher | wenn die Archivfestplatte den von Ihnen eingestellten freien Platz nicht mehr halten kann; jeweils einmal, wenn das beginnt | E-Mail und Push |
+| Wenig Speicher | wenn die Archivfestplatte den von Ihnen eingestellten freien Platz nicht mehr halten kann; und *wieder genug Speicher*, wenn wieder Platz ist, auf denselben Kanälen | E-Mail und Push |
 | Bewegung | wenn an einer Kamera Bewegung beginnt, die eine Wartezeit lang (10 Minuten, wenn Sie nichts ändern) ruhig war; nach einer Push-Meldung schweigt die Kamera, bis sie so lange ruhig war | Push (E-Mail ist aus) |
 
 Push braucht zuerst ein Gerät (siehe unten); bis dahin erhalten Sie nur E-Mails.
@@ -96,6 +98,90 @@ Bewegung hat ein **Wann**:
 
 Zusammenfassungen gelten je Hive und in Ihrer Zeitzone. Offline- und
 Speicherhinweise kommen immer sofort, weil Sie dann handeln müssen.
+
+### Ausfälle erinnern, bis Sie Bescheid wissen
+
+Ein Hive, der nicht erreichbar ist, eine Kamera, die offline ist, ein
+Hive, der nicht mehr aufnimmt, und ein Hive mit wenig Speicher sind
+*Ausfälle*: Camhive erfährt, wann sie enden. Jeder davon hat ein
+**Wiederholen**:
+
+- *Nach 30 Min., 1 Std., dann alle 6 Std.* (Standard, außer bei wenig
+  Speicher): eine Erinnerung 30 Minuten nach der ersten Meldung, eine nach
+  einer Stunde, dann alle 6 Stunden, solange der Ausfall andauert.
+- *Einmal am Tag* (Standard bei wenig Speicher: Die Aufnahme läuft weiter,
+  und eine volle Festplatte stoppt die Aufnahme, die dann selbst erinnert),
+  *Alle 30 Minuten*, *Jede Stunde* oder *Alle 6 Stunden*.
+- *Nie, einmal melden*: nur die erste Meldung und die, wenn er wieder da
+  ist. Konten, die es schon vor den Erinnerungen gab, behalten das, bis Sie
+  es ändern.
+
+Eine Erinnerung sagt, was noch nicht stimmt und seit wann, zum Beispiel
+*Immer noch, seit 14:02 (2 h 5 min)*. Die Erinnerungen enden mit dem
+Ausfall, und Sie bekommen wie gewohnt *wieder online*. Um sie vorher zu
+beenden, drücken Sie **Ich weiß Bescheid** in der Push-Benachrichtigung, in
+der E-Mail oder auf der Hive-Seite, die die offenen Ausfälle des Hives
+zeigt. Das beendet die Erinnerungen dieses einen Ausfalls: Der nächste
+Ausfall erinnert wieder, und wenn dieser vorbei ist, erfahren Sie es
+trotzdem.
+
+- Solange ein Hive nicht erreichbar ist, erinnern seine Kameras und seine
+  Aufnahme nicht eigens; die Erinnerung des Hives gilt für sie mit.
+- Erinnerungen warten das Ende der Ruhezeiten ab. Eine Erinnerung, die
+  nicht innerhalb einer Stunde zugestellt wird, entfällt und kommt nicht
+  verspätet; die nächste folgt.
+- Konnte die erste Meldung nicht zugestellt werden (etwa weil Ihr
+  Mailserver sie abgelehnt hat), kommen die Erinnerungen trotzdem nach
+  ihrem Takt.
+- Eine Kamera, die Sie entfernen oder ausschalten, während sie offline ist,
+  erinnert nicht mehr; ihr Ausfall endet ohne *wieder online*. Mit einem
+  Hive bis Version 0.1.11 erinnert sie weiter, bis Sie *Ich weiß Bescheid*
+  drücken: Ein solcher Hive meldet das Camhive nicht, und Camhive fragt den
+  Hive nie nach seinen Kameras (ihre Adressen bleiben zu Hause). Kommt der
+  Hive zurück, aber sein *wieder online* geht verloren, bemerkt Camhive die
+  Verbindung innerhalb von Minuten, beendet den Ausfall und sagt es Ihnen.
+  Eine Kamera, die Sie wieder einschalten oder hinzufügen, während sie
+  nicht erreichbar ist, wird wie jede andere als offline gemeldet.
+- *Wieder genug Speicher* kommt, sobald eine halbe Stunde lang Platz war,
+  damit eine Festplatte an ihrer Grenze nicht alle paar Minuten eine
+  Nachricht schickt. Stellen Sie den freizuhaltenden Platz auf 0 (aus),
+  endet der Ausfall ohne Nachricht. Solange die Archivfestplatte fehlt,
+  sagt Camhive nichts zum Speicher; Sie hören stattdessen, dass der Hive
+  nicht mehr aufnimmt.
+- *Festplatte versagt* und *Kamera braucht Aufmerksamkeit* sind Warnungen:
+  Sie kommen einmal und erinnern nicht. *Wenig Speicher* erinnert nur bei
+  Hives ab Version 0.1.12: Ältere Hives melden nicht, wann wieder Platz
+  ist, daher kommt ihre Warnung einmal.
+
+### Eine Zeit lang stummschalten
+
+Wählen Sie unter *Stummschalten*, wie lange (1 Stunde, 8 Stunden, bis morgen
+08:00 oder bis zu einer Zeit, höchstens 14 Tage), was (alles oder eine Art)
+und wo (alle Hives oder einer), und drücken Sie *Stummschalten*. Im Bereich
+*Benachrichtigungen* einer Kamera schaltet *Diese Kamera für 8 Stunden
+stummschalten* alles zu dieser Kamera stumm. Ein Hinweis oben in der App
+zeigt jede Stummschaltung und ihr Ende; *Jetzt wieder einschalten* beendet
+sie vorher.
+
+Was stumm ist, wird nicht zugestellt, auch nicht später. Am Ende kommt je
+Hive eine Zusammenfassung der Ausfälle, von denen Sie noch nicht gehört
+haben, und derer, die währenddessen geendet haben, zum Beispiel *Während
+stumm: Garage* mit *Garage: offline 14:02 bis 15:10*; ein Ausfall, der
+noch andauert, erinnert danach wieder nach seinem Takt.
+Stummschaltungen gehören zu Ihrem Konto und gelten auf jedem Gerät.
+
+Camhive merkt sich für jeden Ausfall, wann es Ihnen zuletzt davon gesagt
+hat. Konnte eine Meldung auf keinem Weg zugestellt werden, versucht
+Camhive es in den steigenden Abständen erneut, bis eine ankommt, auch bei
+*Nie, einmal melden*. Wie Sie auch stummschalten, aufheben und wieder stummschalten: Ein
+Ausfall, von dem Sie noch nicht gehört haben, oder einer, der erinnert,
+wird spätestens 14 Tage nach seinem Beginn oder nachdem Sie zuletzt von
+ihm gehört haben gemeldet, dann als eine Zusammenfassung des Hives auch
+während einer Stummschaltung. Eine Stummschaltung lässt Camhive nie etwas
+melden, das Sie ohne sie nicht gehört hätten: Ein Ausfall mit *Nie,
+einmal melden*, von dem Sie gehört haben, oder einer, bei dem Sie *Ich
+weiß Bescheid* gedrückt haben, bleibt still. Stumme Bewegungen zählen
+nicht zum Tageslimit.
 
 ### Warum Bewegung ruhig bleibt
 
@@ -157,8 +243,9 @@ beruhigt sich an einem windigen Tag von selbst; siehe
 - **Ruhezeiten** halten Bewegungsbenachrichtigungen in einem täglichen
   Zeitraum zurück, etwa nachts: Bewegung im Zeitraum wird nicht gemeldet, und
   an seinem Ende kommt eine Zusammenfassung. Eine Zusammenfassung, die in den
-  Zeitraum fiele, wartet ebenfalls auf sein Ende. Offline- und
-  Speicherhinweise kommen weiterhin sofort, weil Sie dann handeln müssen.
+  Zeitraum fiele, wartet ebenfalls auf sein Ende, ebenso Erinnerungen an
+  Ausfälle. Die erste Meldung eines Ausfalls und Speicherhinweise kommen
+  weiterhin sofort, weil Sie dann handeln müssen.
 - **Je Kamera.** Öffnen Sie die Kamera auf der Seite ihres Hives und wählen
   Sie *Benachrichtigungen*, um Bewegungsbenachrichtigungen für diese Kamera
   auszuschalten oder ihre Wartezeit einzustellen: wie lange sie ruhig sein
@@ -173,8 +260,13 @@ beruhigt sich an einem windigen Tag von selbst; siehe
   sie erfährt: welcher Hive und welche Kamera, wann und auf welche
   Zusammenfassung sie wartet, damit sie zählen und die Wartezeit einhalten
   kann; von stillen Bewegungen, die auf eine Zusammenfassung warten, nur ihre
-  Zahl je Hive. Nie ein Bild oder Video, nie, wer zu Hause ist. Diese
-  Einträge werden nach 30 Tagen gelöscht.
+  Zahl je Hive; zu jedem Ausfall: welcher Hive und welche Kamera, welche
+  Art, wann er begann und endete, wie viele Erinnerungen gesendet wurden,
+  wann Ihnen zuletzt davon gesagt wurde und wann Sie *Ich weiß Bescheid*
+  gedrückt haben; zu jeder Stummschaltung: was sie
+  umfasst und bis wann. Nie ein Bild oder Video, nie, wer zu Hause ist.
+  Diese Einträge werden nach 30 Tagen gelöscht (ein Ausfall 30 Tage nach
+  seinem Ende, eine Stummschaltung 30 Tage nach ihrem Ende).
 - **Uhrzeiten** in Benachrichtigungen stehen in Ihrer Zeitzone. Die App
   speichert die Zeitzone Ihres Browsers jedes Mal, wenn Sie diese
   Einstellungen ändern; bis dahin bekommen deutsche Konten deutsche Zeit und

@@ -130,7 +130,7 @@ func TestTheSealedFileWinsOverItsPlainLeftover(t *testing.T) {
 		}
 		return OpenPlain(seg)
 	}
-	segs, err := NewReader(root, open).segments("cam_1", "main")
+	segs, err := NewReader(root, open).segments("cam_1", "main", t0, t0.Add(time.Minute))
 	if err != nil || len(segs) != 1 || !segs[0].Sealed() {
 		t.Fatalf("segments %+v, %v; want the sealed one only", segs, err)
 	}

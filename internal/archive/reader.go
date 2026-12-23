@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,9 +25,23 @@ type Reader struct {
 	open SegmentOpener
 }
 
-// NewReader reads the archive under root (ARCHIVE/<camera>/<stream>/).
+// NewReader reads the archive under root (ARCHIVE/<camera>/<stream>/ and
+// its day directories).
 func NewReader(root string, open SegmentOpener) *Reader {
-	return &Reader{root: root, open: open}
+	return &Reader{root: root, open: followFiled(open)}
+}
+
+// followFiled opens a segment where it was listed or, when it was filed
+// into its day directory since, there: a file only ever moves that way.
+func followFiled(open SegmentOpener) SegmentOpener {
+	return func(seg Segment) (SegmentFile, error) {
+		f, err := open(seg)
+		if to := placed(seg); errors.Is(err, fs.ErrNotExist) && to != seg.Path {
+			seg.Path = to
+			return open(seg)
+		}
+		return f, err
+	}
 }
 
 // Span returns the footage of a stream from start for length. The answer
@@ -34,7 +49,7 @@ func NewReader(root string, open SegmentOpener) *Reader {
 // before the first byte (no footage, an unreadable first segment) are
 // returned here; later ones end the stream with that error.
 func (r *Reader) Span(ctx context.Context, camera, stream string, start time.Time, length time.Duration) (io.ReadCloser, error) {
-	all, err := r.segments(camera, stream)
+	all, err := r.segments(camera, stream, start, start.Add(length))
 	if err != nil {
 		return nil, err
 	}
@@ -45,29 +60,69 @@ func (r *Reader) Span(ctx context.Context, camera, stream string, start time.Tim
 	return streamOut(ctx, func(w io.Writer) error { return writeSpan(ctx, w, r.open, segs, start, length) })
 }
 
-// segments lists a stream's segment files, oldest first. The files are the
-// truth (ADR-0009): the one being written is there before the index knows it.
-func (r *Reader) segments(camera, stream string) ([]Segment, error) {
+// segments lists a stream's segment files that can hold [from, to), oldest
+// first. The files are the truth (ADR-0009): the one being written is there
+// before the index knows it. The stream directory is read first, then the
+// day directories named from two days before from to one day after to (a
+// local date is within a day of the UTC one, a segment shorter than a
+// day): a segment filed meanwhile is found in its day.
+func (r *Reader) segments(camera, stream string, from, to time.Time) ([]Segment, error) {
 	if !plainName(camera) || !plainName(stream) {
 		return nil, ErrNoFootage
 	}
 	dir := filepath.Join(r.root, camera, stream)
-	entries, err := os.ReadDir(dir)
+	out, days, err := r.list(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNoFootage
 	}
 	if err != nil {
 		return nil, err
 	}
-	var out []Segment
-	for _, e := range entries {
-		if seg, ok := ParsePath(r.root, filepath.Join(dir, e.Name())); ok && !e.IsDir() {
-			out = append(out, seg)
+	for _, d := range around(days, from, to) {
+		segs, _, err := r.list(filepath.Join(dir, d))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
+		out = append(out, segs...)
 	}
-	out = preferSealed(out)
+	out = oneEach(out)
 	sort.Slice(out, func(i, j int) bool { return out[i].Start.Before(out[j].Start) })
 	return out, nil
+}
+
+// around keeps the day directories that can hold [from, to): from two
+// days before from to one day after to.
+func around(days []string, from, to time.Time) []string {
+	first, last := from.UTC().AddDate(0, 0, -2).Format(dayLayout), to.UTC().AddDate(0, 0, 1).Format(dayLayout)
+	var out []string
+	for _, d := range days {
+		if d >= first && d <= last {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// list reads one directory: its segment files and its day directories.
+func (r *Reader) list(dir string) ([]Segment, []string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	var segs []Segment
+	var days []string
+	for _, e := range entries {
+		if e.IsDir() {
+			if isDay(e.Name()) {
+				days = append(days, e.Name())
+			}
+			continue
+		}
+		if seg, ok := ParsePath(r.root, filepath.Join(dir, e.Name())); ok {
+			segs = append(segs, seg)
+		}
+	}
+	return segs, days, nil
 }
 
 // plainName is a single path element: no separators, not "." or "..".

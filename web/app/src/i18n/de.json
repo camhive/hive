@@ -117,7 +117,8 @@
     "push_endpoint": "Der Push-Dienst dieses Browsers wird nicht unterstützt.",
     "grant_end_past": "Das Ende muss in der Zukunft liegen.",
     "grant_end_far": "Das Ende darf höchstens 10 Jahre in der Zukunft liegen. Machen Sie die Freigabe stattdessen unbefristet.",
-    "moving": "Der Hive zieht auf eine neue Festplatte um; Änderungen warten, bis der Umzug beendet ist."
+    "moving": "Der Hive zieht auf eine neue Festplatte um; Änderungen warten, bis der Umzug beendet ist.",
+    "mute_too_long": "Eine Stummschaltung endet in der Zukunft, höchstens 14 Tage ab jetzt."
   },
   "account": {
     "title": "Konto",
@@ -743,19 +744,9 @@
       "email": "E-Mail",
       "push": "Push"
     },
-    "group": {
-      "offline": "Kamera oder Hive offline",
-      "storage": "Wenig Speicher oder Festplatte versagt",
-      "motion": "Bewegung"
-    },
-    "groupHelp": {
-      "offline": "Nach 3 Minuten bei einer Kamera, 5 bei einem Hive; und wenn sie wieder da sind.",
-      "storage": "Die Archivfestplatte hält den freien Platz nicht mehr, oder sie versagt; einmal, wenn das beginnt.",
-      "motion": "Wenn an einer Kamera Bewegung beginnt. Nach einer Push-Meldung schweigt die Kamera, bis sie so lange ruhig war wie ihre Wartezeit (10 Minuten, wenn nicht je Kamera eingestellt) – eine Straßenkamera mit viel Verkehr meldet sich also einmal und wird dann still. Nichts, solange Sie den Hive zu Hause in der App geöffnet haben; nach 50 an einem Tag in Ihrem Konto eine Zusammenfassung pro Stunde je Hive bis Mitternacht."
-    },
     "perCamera": "Bewegung je Kamera: Öffnen Sie die Kamera auf der Seite ihres Hives und wählen Sie Benachrichtigungen.",
     "quiet": "Ruhezeiten",
-    "quietHelp": "Bewegung in diesem Zeitraum wird nicht gemeldet: Am Ende kommt eine Zusammenfassung. Offline- und Speicherhinweise kommen weiterhin sofort.",
+    "quietHelp": "Bewegung in diesem Zeitraum wird nicht gemeldet: Am Ende kommt eine Zusammenfassung. Auch Erinnerungen an Ausfälle warten das Ende ab. Die erste Meldung eines Ausfalls und die Warnungen kommen weiterhin sofort.",
     "from": "Von",
     "until": "Bis",
     "save": "Speichern",
@@ -767,7 +758,6 @@
     "minutes_one": "{{count}} Minute",
     "minutes_other": "{{count}} Minuten",
     "motionOffEverywhere": "Bewegungsbenachrichtigungen sind auf der Seite Benachrichtigungen ausgeschaltet.",
-    "mode": "Wann",
     "modeLabel": "{{group}}: wann",
     "modes": {
       "immediate": "Jedes Mal",
@@ -775,8 +765,37 @@
       "daily": "Tägliche Zusammenfassung",
       "quiet": "Nie"
     },
-    "modesHelp": "Bewegung kann als Zusammenfassung kommen: eine Benachrichtigung pro Stunde oder Tag mit der Zahl der Bewegungen, den Kameras und der ersten und letzten Uhrzeit. Nie lässt die Bewegungen nur in der Zeitleiste des Hives. Offline- und Speicherhinweise kommen immer sofort.",
-    "counts": "Diese Woche: {{episodes}} Bewegungen, {{pushes}} Push-Benachrichtigungen."
+    "modesHelp": "Bewegung kann als Zusammenfassung kommen: eine Benachrichtigung pro Stunde oder Tag mit der Zahl der Bewegungen, den Kameras und der ersten und letzten Uhrzeit. Nie lässt die Bewegungen nur in der Zeitleiste des Hives. Ausfälle und Warnungen kommen immer sofort.",
+    "counts": "Diese Woche: {{episodes}} Bewegungen, {{pushes}} Push-Benachrichtigungen.",
+    "kinds": {
+      "hive_offline": "Hive offline",
+      "camera_offline": "Kamera offline",
+      "recording_stopped": "Aufnahme gestoppt",
+      "storage_low": "Wenig Speicher",
+      "disk_failing": "Festplatte versagt",
+      "camera_degraded": "Kamera braucht Aufmerksamkeit",
+      "motion": "Bewegung"
+    },
+    "kindHelp": {
+      "hive_offline": "Nach 5 Minuten ohne Verbindung; und wenn er wieder da ist.",
+      "camera_offline": "Nach 3 Minuten ohne Video; und wenn sie wieder da ist.",
+      "recording_stopped": "Sofort, wenn der Hive nicht mehr aufnimmt (Festplatte weg oder voll, Aufnahme hängt); und wenn er wieder aufnimmt.",
+      "storage_low": "Die Archivfestplatte hält den freien Platz nicht mehr; und wenn wieder Platz ist.",
+      "disk_failing": "Die Archivfestplatte zeigt Anzeichen von Versagen; einmal, wenn das beginnt.",
+      "camera_degraded": "Bild oder Verbindung einer Kamera sind schlechter als sonst; höchstens einmal am Tag.",
+      "motion": "Wenn an einer Kamera Bewegung beginnt. Nach einer Push-Meldung schweigt die Kamera, bis sie so lange ruhig war wie ihre Wartezeit (10 Minuten, wenn nicht je Kamera eingestellt) – eine Straßenkamera mit viel Verkehr meldet sich also einmal und wird dann still. Nichts, solange Sie den Hive zu Hause in der App geöffnet haben; nach 50 an einem Tag in Ihrem Konto eine Zusammenfassung pro Stunde je Hive bis Mitternacht."
+    },
+    "repeat": "Wiederholen",
+    "repeatLabel": "{{kind}}: Erinnerungen",
+    "repeats": {
+      "once": "Nie, einmal melden",
+      "escalating": "Nach 30 Min., 1 Std., dann alle 6 Std.",
+      "30m": "Alle 30 Minuten",
+      "1h": "Jede Stunde",
+      "6h": "Alle 6 Stunden",
+      "daily": "Einmal am Tag"
+    },
+    "repeatHelp": "Solange ein Ausfall andauert, erinnert Sie eine Meldung daran, bis er vorbei ist oder Sie in der Benachrichtigung, der E-Mail oder auf der Hive-Seite „Ich weiß Bescheid“ drücken. Das beendet nur die Erinnerungen dieses Ausfalls; der nächste erinnert wieder, und wenn er vorbei ist, erfahren Sie es trotzdem. Erinnerungen warten das Ende der Ruhezeiten ab."
   },
   "push": {
     "title": "Push auf Ihren Geräten",
@@ -1134,5 +1153,54 @@
       "recordingStopped": "Aufnahme gestoppt seit {{time}}: $t(recording.reason.{{reason}})"
     },
     "noAnswer": "Der Hive hat nicht geantwortet; was er meldet, ist gerade nicht bekannt."
+  },
+  "mute": {
+    "title": "Stummschalten",
+    "help": "Benachrichtigungen eine Zeit lang stummschalten, für alles oder eine Art, auf allen Hives oder einem. Am Ende kommt eine Zusammenfassung der Ausfälle, die begonnen haben oder noch andauern. Höchstens 14 Tage.",
+    "length": "Stumm für",
+    "lengths": {
+      "1h": "1 Stunde",
+      "8h": "8 Stunden",
+      "tomorrow": "Bis morgen 08:00",
+      "custom": "Bis zu einer Zeit…"
+    },
+    "customLabel": "Stumm bis",
+    "kind": "Was stummschalten",
+    "allKinds": "Alles",
+    "hive": "Hive",
+    "allHives": "Alle Hives",
+    "button": "Stummschalten",
+    "banner": "Benachrichtigungen stumm bis {{time}}: {{scope}}",
+    "unmute": "Jetzt wieder einschalten",
+    "on": "{{what}} auf {{hive}}",
+    "onCamera": "{{what}} an einer Kamera von {{hive}}",
+    "camera8h": "Diese Kamera für 8 Stunden stummschalten",
+    "what": {
+      "all": "alles",
+      "hive_offline": "Hive offline",
+      "camera_offline": "Kamera offline",
+      "recording_stopped": "Aufnahme gestoppt",
+      "storage_low": "wenig Speicher",
+      "disk_failing": "Festplatte versagt",
+      "camera_degraded": "Kamera braucht Aufmerksamkeit",
+      "motion": "Bewegung"
+    }
+  },
+  "outage": {
+    "title": "Ausfall",
+    "what": {
+      "hive_offline": "{{hive}} ist nicht erreichbar",
+      "camera_offline": "{{camera}} ist offline",
+      "recording_stopped": "{{hive}} nimmt nicht mehr auf",
+      "storage_low": "{{hive}} hat wenig Speicher"
+    },
+    "since": "Seit {{time}}",
+    "ended": "Von {{since}} bis {{time}}; vorbei.",
+    "reminders_one": "{{count}} Erinnerung gesendet",
+    "reminders_other": "{{count}} Erinnerungen gesendet",
+    "ack": "Ich weiß Bescheid",
+    "acked": "Die Erinnerungen für diesen Ausfall sind beendet. Wenn er vorbei ist, erfahren Sie es trotzdem.",
+    "open": "Hive öffnen",
+    "signIn": "Melden Sie sich an, um diesen Ausfall zu sehen und seine Erinnerungen zu beenden."
   }
 }

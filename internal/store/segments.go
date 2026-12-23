@@ -244,6 +244,17 @@ func (r *Segments) Rebase(ctx context.Context, from, to string) (int64, error) {
 	return res.RowsAffected()
 }
 
+// SetPath points one segment's row at path (#173: the segment was filed
+// into its day directory); the rest of the row stays. An unknown segment
+// changes nothing.
+func (r *Segments) SetPath(ctx context.Context, camera, stream string, start time.Time, path string) error {
+	_, err := r.s.db.ExecContext(ctx, `UPDATE segment SET path = ? WHERE camera = ? AND stream = ? AND start_utc = ?`, path, camera, stream, ts(start))
+	if err != nil {
+		return fmt.Errorf("store: segment path: %w", err)
+	}
+	return nil
+}
+
 // SegmentSize is what camera care (#163) reads of a segment.
 type SegmentSize struct {
 	Start    time.Time

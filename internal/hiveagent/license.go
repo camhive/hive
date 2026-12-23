@@ -75,13 +75,15 @@ func (a *Agent) licenseSet(ctx context.Context, args json.RawMessage) protocol.R
 		return *r
 	}
 	a.d.License.Set(lic)
+	a.repairRevocations(ctx) // the cloud sent every revocation before the license
 	a.record(ctx, "license.set", "", map[string]any{"expires_at": lic.ExpiresAt, "state": lic.State(a.d.Now())})
 	return protocol.Succeed(map[string]any{"state": lic.State(a.d.Now()), "expires_at": lic.ExpiresAt})
 }
 
-// LoadLicense restores the stored license at start, if it still verifies.
-func (a *Agent) LoadLicense(ctx context.Context) {
-	if a.d.Store == nil || a.d.Verifier == nil || a.d.License == nil {
+// loadLicense restores the stored license at start, if it still verifies
+// (Restore).
+func (a *Agent) loadLicense(ctx context.Context) {
+	if a.d.License == nil {
 		return
 	}
 	raw, _, err := a.d.Store.CloudState().Get(ctx, StateLicense)

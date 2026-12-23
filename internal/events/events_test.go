@@ -81,3 +81,32 @@ func TestAConditionTellsItsObserverTheStableID(t *testing.T) {
 		t.Fatalf("observer saw began %v ended %v; rows %+v", r.began, r.ended, rows)
 	}
 }
+
+// A Condition adopts the episode the last run left open (ADR-0021
+// amendment 2026-12-22): it is not told again, a Begin continues it, and
+// its End closes that row and tells the observer its id.
+func TestAConditionAdoptsTheEpisodeTheLastRunLeftOpen(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+	id, err := st.Events().Begin(ctx, store.Event{Kind: "storage.low", At: t0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []store.Event
+	c := events.NewCondition(st.Events(), "", "storage.low", events.Observe(func(e store.Event) { seen = append(seen, e) }))
+	c.Adopt(store.Event{ID: id, Kind: "storage.low", At: t0})
+	c.Begin(ctx, t0.Add(time.Hour), nil)
+	if rows := day(t, st, ""); len(rows) != 1 || len(seen) != 0 {
+		t.Fatalf("a begin after adopting: rows %+v, observed %+v", rows, seen)
+	}
+	c.End(ctx, t0.Add(2*time.Hour))
+	rows := day(t, st, "")
+	if len(rows) != 1 || !rows[0].End.Equal(t0.Add(2*time.Hour)) || len(seen) != 1 || seen[0].ID != id || !seen[0].At.Equal(t0) {
+		t.Fatalf("after end: rows %+v, observed %+v", rows, seen)
+	}
+	c.Adopt(store.Event{}) // nothing to adopt
+	c.End(ctx, t0.Add(3*time.Hour))
+	if len(seen) != 1 {
+		t.Fatalf("an empty adopt opened an episode: %+v", seen)
+	}
+}

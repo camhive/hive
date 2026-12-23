@@ -117,7 +117,8 @@
     "push_endpoint": "This browser's push service is not supported.",
     "grant_end_past": "The end must lie in the future.",
     "grant_end_far": "The end may lie at most 10 years ahead. Make the share permanent instead.",
-    "moving": "The hive is moving to a new disk; changes wait until the move ends."
+    "moving": "The hive is moving to a new disk; changes wait until the move ends.",
+    "mute_too_long": "A mute ends in the future, at most 14 days from now."
   },
   "account": {
     "title": "Account",
@@ -743,19 +744,9 @@
       "email": "e-mail",
       "push": "push"
     },
-    "group": {
-      "offline": "Camera or hive offline",
-      "storage": "Storage low or disk failing",
-      "motion": "Motion"
-    },
-    "groupHelp": {
-      "offline": "After 3 minutes for a camera, 5 for a hive; and when it is back.",
-      "storage": "The archive disk can no longer keep its free-space target, or it is failing; once each time this starts.",
-      "motion": "When motion starts on a camera. After a push the camera stays silent until it has been quiet for its cooldown (10 minutes unless set per camera), so a busy street camera pushes once and then goes quiet. Nothing while you have the hive open in the app at home; after 50 in a day on your account, one summary an hour per hive until midnight."
-    },
     "perCamera": "Motion per camera: open the camera on its hive page and choose Notifications.",
     "quiet": "Quiet hours",
-    "quietHelp": "Motion in this window is not pushed: one summary comes when it ends. Offline and storage notifications still come at once.",
+    "quietHelp": "Motion in this window is not pushed: one summary comes when it ends. Reminders of outages wait for its end too. The first notice of an outage and the warnings still come at once.",
     "from": "From",
     "until": "Until",
     "save": "Save",
@@ -767,7 +758,6 @@
     "minutes_one": "{{count}} minute",
     "minutes_other": "{{count}} minutes",
     "motionOffEverywhere": "Motion notifications are switched off on the Notifications page.",
-    "mode": "When",
     "modeLabel": "{{group}}: when",
     "modes": {
       "immediate": "Each time",
@@ -775,8 +765,37 @@
       "daily": "Daily summary",
       "quiet": "Never"
     },
-    "modesHelp": "Motion can come as a summary: one notification per hour or day with the number of episodes, the cameras and the first and last time. Never keeps the episodes on the hive's timeline only. Offline and storage notifications always come as they happen.",
-    "counts": "This week: {{episodes}} motion episodes, {{pushes}} push notifications."
+    "modesHelp": "Motion can come as a summary: one notification per hour or day with the number of episodes, the cameras and the first and last time. Never keeps the episodes on the hive's timeline only. Outages and warnings always come as they happen.",
+    "counts": "This week: {{episodes}} motion episodes, {{pushes}} push notifications.",
+    "kinds": {
+      "hive_offline": "Hive offline",
+      "camera_offline": "Camera offline",
+      "recording_stopped": "Recording stopped",
+      "storage_low": "Storage low",
+      "disk_failing": "Disk failing",
+      "camera_degraded": "Camera needs attention",
+      "motion": "Motion"
+    },
+    "kindHelp": {
+      "hive_offline": "After 5 minutes without a connection; and when it is back.",
+      "camera_offline": "After 3 minutes without video; and when it is back.",
+      "recording_stopped": "At once when the hive stops recording (a disk gone or full, the engine stalled); and when it records again.",
+      "storage_low": "The archive disk can no longer keep its free-space target; and when there is room again.",
+      "disk_failing": "The archive disk shows signs of failing; once each time this starts.",
+      "camera_degraded": "A camera's picture or connection got worse than usual; at most once a day.",
+      "motion": "When motion starts on a camera. After a push the camera stays silent until it has been quiet for its cooldown (10 minutes unless set per camera), so a busy street camera pushes once and then goes quiet. Nothing while you have the hive open in the app at home; after 50 in a day on your account, one summary an hour per hive until midnight."
+    },
+    "repeat": "Repeat",
+    "repeatLabel": "{{kind}}: reminders",
+    "repeats": {
+      "once": "Never, tell me once",
+      "escalating": "After 30 min, 1 h, then every 6 h",
+      "30m": "Every 30 minutes",
+      "1h": "Every hour",
+      "6h": "Every 6 hours",
+      "daily": "Once a day"
+    },
+    "repeatHelp": "While an outage lasts, a reminder says it is still on, until it is over or you press I know in the notification, the e-mail or on the hive page. I know stops the reminders of that outage only; the next one reminds again, and you still hear when it is over. Reminders wait for the end of quiet hours."
   },
   "push": {
     "title": "Push on your devices",
@@ -1134,5 +1153,54 @@
       "recordingStopped": "recording stopped since {{time}}: $t(recording.reason.{{reason}})"
     },
     "noAnswer": "The hive did not answer, so what it reports is not known right now."
+  },
+  "mute": {
+    "title": "Mute",
+    "help": "Silence notifications for a while, for everything or one kind, on all hives or one. When the mute ends you get one summary of the outages that began or are still going on. At most 14 days.",
+    "length": "Mute for",
+    "lengths": {
+      "1h": "1 hour",
+      "8h": "8 hours",
+      "tomorrow": "Until tomorrow 08:00",
+      "custom": "Until a time…"
+    },
+    "customLabel": "Mute until",
+    "kind": "What to mute",
+    "allKinds": "Everything",
+    "hive": "Hive",
+    "allHives": "All hives",
+    "button": "Mute",
+    "banner": "Notifications muted until {{time}}: {{scope}}",
+    "unmute": "Unmute now",
+    "on": "{{what}} on {{hive}}",
+    "onCamera": "{{what}} on a camera of {{hive}}",
+    "camera8h": "Mute this camera for 8 hours",
+    "what": {
+      "all": "everything",
+      "hive_offline": "hive offline",
+      "camera_offline": "camera offline",
+      "recording_stopped": "recording stopped",
+      "storage_low": "storage low",
+      "disk_failing": "disk failing",
+      "camera_degraded": "camera needs attention",
+      "motion": "motion"
+    }
+  },
+  "outage": {
+    "title": "Outage",
+    "what": {
+      "hive_offline": "{{hive}} cannot be reached",
+      "camera_offline": "{{camera}} is offline",
+      "recording_stopped": "{{hive}} stopped recording",
+      "storage_low": "{{hive}} is low on storage"
+    },
+    "since": "Since {{time}}",
+    "ended": "From {{since}} to {{time}}; it is over.",
+    "reminders_one": "{{count}} reminder sent",
+    "reminders_other": "{{count}} reminders sent",
+    "ack": "I know",
+    "acked": "Reminders for this outage are stopped. You will still hear when it is over.",
+    "open": "Open the hive",
+    "signIn": "Sign in to see this outage and stop its reminders."
   }
 }

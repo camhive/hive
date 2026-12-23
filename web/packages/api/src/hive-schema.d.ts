@@ -3133,7 +3133,7 @@ export interface components {
             total_bytes: number;
             /**
              * Format: int64
-             * @description Footage in the index
+             * @description Footage in the index, and second copies of segments left beside them (not indexed; the hive logs each; retention removes them only with the segment they copy)
              */
             archive_bytes: number;
             /**

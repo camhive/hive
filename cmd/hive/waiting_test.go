@@ -49,7 +49,9 @@ func TestWaitingEndsWhenTheDiskIsBackOrTheServiceStops(t *testing.T) {
 	ticks := make(chan time.Time)
 	var missing atomic.Bool
 	missing.Store(true)
+	checked := make(chan struct{}, 2)
 	check := func() error {
+		defer func() { checked <- struct{}{} }()
 		if missing.Load() {
 			return errDiskMissing
 		}
@@ -58,6 +60,7 @@ func TestWaitingEndsWhenTheDiskIsBackOrTheServiceStops(t *testing.T) {
 	done := make(chan bool)
 	go func() { done <- waitFor(context.Background(), check, ticks, discard()) }()
 	ticks <- time.Now()
+	<-checked // the first check saw the disk missing before it comes back
 	missing.Store(false)
 	ticks <- time.Now()
 	if !<-done {

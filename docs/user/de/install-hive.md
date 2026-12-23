@@ -127,6 +127,14 @@ Alles, was dem Hive gehört, liegt im Datenverzeichnis: `hive.yaml`
 `archive/`, `exports/`, `logs/hive.log`, `engine/` (MediaMTX-Konfiguration und
 -Log).
 
+`archive/` enthält einen Ordner je Kamera und Stream und darin einen Ordner je
+Tag (`2026-12-21`, das lokale Datum des Hives) mit den Aufnahmen dieses Tages,
+gewöhnliche MP4-Dateien, die jeder Player öffnet (`.mp4.age` bei
+eingeschalteter Archiv-Verschlüsselung). Die laufende Aufnahme liegt neben den
+Tagesordnern, bis sie abgeschlossen ist; ein aktualisierter Hive verschiebt
+die Aufnahmen älterer Versionen 15 Minuten nach dem Start in Tagesordner. Um
+die Aufnahmen eines Tages aufzubewahren, kopieren Sie seinen Ordner.
+
 ### Die Festplatte ersetzen
 
 Wenn die Festplatte versagt (die App zeigt einen Hinweis, siehe

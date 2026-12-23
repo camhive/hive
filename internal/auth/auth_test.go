@@ -228,14 +228,37 @@ func TestSetKeysAndRevokeOverTheChannel(t *testing.T) {
 	if _, err := ver.Verify(tok2); err != nil {
 		t.Fatal("other sessions unaffected")
 	}
-	// An expired revocation entry is dropped on the next Revoke call.
-	late := auth.NewVerifier("hv_1", auth.Keys{"k1": iss.PublicKey()}, auth.WithNow(fixedNow(t0.Add(20*time.Minute))))
+	// A revocation past its until refuses nothing.
+	now := t0.Add(20 * time.Minute)
+	late := auth.NewVerifier("hv_1", auth.Keys{"k1": iss.PublicKey()}, auth.WithNow(func() time.Time { return now }))
 	late.Revoke("sid_1", t0.Add(15*time.Minute)) // already in the past
-	late.Revoke("sid_9", t0.Add(time.Hour))
 	tokLate, _ := iss.Issue(auth.Claims{Account: "acc_1", HiveID: "hv_1", SessionID: "sid_1", Cameras: []string{"*"}, Role: auth.RoleViewer,
 		IssuedAt: t0.Add(19 * time.Minute), Expiry: t0.Add(30 * time.Minute)})
 	if _, err := late.Verify(tokLate); err != nil {
 		t.Fatalf("stale revocation must not stick: %v", err)
+	}
+	// Revoke reports a change only when the set changed (the hive then
+	// rewrites its stored copy, #187).
+	if !late.Revoke("sid_9", t0.Add(time.Hour)) || late.Revoke("sid_9", t0.Add(time.Hour)) || !late.Revoke("sid_9", t0.Add(2*time.Hour)) {
+		t.Fatal("Revoke must report new and changed entries, and only those")
+	}
+	// What the hive stores: entries are kept RevocationSlack past their
+	// until, then dropped, also when they ran out after the last Revoke.
+	if got := late.Revocations(); len(got) != 2 {
+		t.Fatalf("kept revocations = %v, want sid_1 and sid_9 (within the slack)", got)
+	}
+	now = t0.Add(time.Hour + auth.RevocationSlack + time.Minute)
+	if got := late.Revocations(); len(got) != 1 || !got["sid_9"].Equal(t0.Add(2*time.Hour)) {
+		t.Fatalf("kept revocations = %v, want only sid_9", got)
+	}
+	if !late.Revoke("sid_new", now.Add(time.Hour)) || len(late.Revocations()) != 2 {
+		t.Fatalf("a Revoke drops entries past the slack: %v", late.Revocations())
+	}
+	// Start-up loads many at once.
+	bulk := auth.NewVerifier("hv_1", auth.Keys{"k1": iss.PublicKey()}, auth.WithNow(fixedNow(t0)))
+	bulk.RevokeAll(map[string]time.Time{"sid_1": t0.Add(15 * time.Minute), "sid_gone": t0.Add(-auth.RevocationSlack - time.Minute)})
+	if _, err := bulk.Verify(tok); !errors.Is(err, auth.ErrRevoked) || len(bulk.Revocations()) != 1 {
+		t.Fatalf("bulk load: %v, kept %v", err, bulk.Revocations())
 	}
 }
 

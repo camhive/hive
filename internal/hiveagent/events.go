@@ -15,13 +15,22 @@ import (
 const (
 	EventHeartbeat   = "hive.heartbeat"
 	EventStorageLow  = "storage.low"
+	EventStorageOK   = "storage.ok"   // ends storage.low (ADR-0021 amendment 2026-12-22)
 	EventDiskFailing = "disk.failing" // #155: replace the archive disk soon
 	EventDiskFailed  = "disk.failed"  // #155: the archive cannot be written; kept on the timeline, not sent (#172)
 	// The recording state (#172), on the alarm lane: the hive stopped
 	// recording, and records again.
 	EventRecordingStopped = "recording.stopped"
 	EventRecordingResumed = "recording.resumed"
+	// A camera disabled or removed while offline (ADR-0021 amendment
+	// 2026-12-22), on the plain queue behind its camera.offline: the cloud
+	// ends its Outage silently.
+	EventCameraRetired = "camera.retired"
 )
+
+// ReasonRuleOff on storage.ok: the owner switched the space rule off, so
+// the episode ends without the disk judged; the cloud says nothing.
+const ReasonRuleOff = "rule_off"
 
 // Heartbeat is the periodic health summary (ADR-0008).
 type Heartbeat struct {
@@ -83,6 +92,10 @@ func (a *Agent) Heartbeat() Heartbeat {
 // Events are the hive's own vocabulary (camera.online, storage.low, …).
 func (a *Agent) Emit(name string, data any) { a.enqueue(name, a.d.Now().UTC(), data) }
 
+// EmitAt queues an event stamped at `at` on the plain queue, in order
+// with every other event on it.
+func (a *Agent) EmitAt(name string, at time.Time, data any) { a.enqueue(name, at.UTC(), data) }
+
 func (a *Agent) enqueue(name string, at time.Time, data any) {
 	raw, _ := json.Marshal(data)
 	a.mu.Lock()
@@ -117,6 +130,27 @@ func (a *Agent) EmitEvent(e store.Event) { a.enqueue(e.Kind, e.At.UTC(), a.event
 func (a *Agent) EmitStart(e store.Event) {
 	if e.End.IsZero() {
 		a.EmitEvent(e)
+	}
+}
+
+// EmitEpisode returns a callback that queues a lasting Event for the
+// cloud when it begins, marked `ends` (an end follows), and endKind with
+// the same event_id when it ends, stamped with its end and carrying its
+// start and, when given, the end's reason: the cloud ends its Outage with
+// it (ADR-0021 amendment 2026-12-22).
+func (a *Agent) EmitEpisode(endKind string) func(e store.Event, reason string) {
+	return func(e store.Event, reason string) {
+		if e.End.IsZero() {
+			m := a.eventData(e)
+			m["ends"] = true
+			a.enqueue(e.Kind, e.At.UTC(), m)
+			return
+		}
+		m := map[string]any{"event_id": e.ID, "camera": e.Camera, "started_at": e.At.UTC()}
+		if reason != "" {
+			m["reason"] = reason
+		}
+		a.enqueue(endKind, e.End.UTC(), m)
 	}
 }
 

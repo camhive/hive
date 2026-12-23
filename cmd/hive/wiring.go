@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/camhive/hive/internal/archive"
@@ -37,6 +38,12 @@ import (
 	"github.com/camhive/hive/internal/update/journal"
 	"github.com/camhive/hive/internal/video"
 )
+
+// filingAfter is how long a hive runs before it files closed segments
+// into their day directories (ADR-0009 addendum, #173): the updater's
+// health check (5 minutes, ADR-0018 §4) is long over, so a version it
+// rolls back leaves the archive as the previous version knew it.
+const filingAfter = 15 * time.Minute
 
 // runtimeParts are the long-lived components the service starts and stops.
 type runtimeParts struct {
@@ -104,7 +111,7 @@ func assemble(ctx context.Context, cfg hiveconfig.Config, paths hiveconfig.Paths
 		Diag: func(ctx context.Context) (string, []string, error) {
 			return diag.Build(ctx, diag.Inputs{Paths: paths, Store: st, Version: version, Free: retention.FreeSpace})
 		}})
-	parts.agent.LoadLicense(ctx)
+	parts.agent.Restore(ctx) // stored revocations, then the license: before anything admits a token (#187)
 	parts.recording = recording.New(recording.Options{ArchiveDir: cfg.ArchiveDir, MountPoint: archiveMountPoint(cfg.ArchiveDir),
 		Stall: stallFor(cfg), Store: st.Probe, Newest: archive.Newest,
 		Online: parts.camerasOnline, OnChange: recordingAlarm(parts.agent, st, log), Logger: log.With("component", "recording")})
@@ -125,7 +132,8 @@ func assemble(ctx context.Context, cfg hiveconfig.Config, paths hiveconfig.Paths
 		deps.Care = parts.care
 		parts.ingest = ingest.New(st.Cameras(), eng, ingest.Options{Logger: log.With("component", "ingest"), OnStart: parts.care.EngineStarted})
 		parts.index = archive.NewIndex(st, archive.WithLogger(log.With("component", "archive")), archive.WithOpener(vault.OpenSegment),
-			archive.WithFailed(parts.failedWrite)) // parts.disk is made below, before Run
+			archive.WithFailed(parts.failedWrite), // parts.disk is made below, before Run
+			archive.WithFiling(filingAfter))
 		parts.archive = cfg.ArchiveDir
 		deps.Playback = hiveapp.ArchiveFetch(archive.NewReader(cfg.ArchiveDir, vault.OpenSegment))
 		deps.Exports = export.NewManager(filepath.Join(paths.Data, "exports"), deps.Playback, st.Exports(), export.WithVault(vault),
@@ -140,42 +148,25 @@ func assemble(ctx context.Context, cfg hiveconfig.Config, paths hiveconfig.Paths
 			log.Error("export recovery", "err", err)
 		}
 		parts.exports = deps.Exports
-		storageLow := events.NewCondition(st.Events(), "", hiveagent.EventStorageLow, events.WithLogger(log), events.Observe(parts.agent.EmitStart))
+		storageLow := newStorageWatch(ctx, st, parts.agent.EmitEpisode(hiveagent.EventStorageOK), storageHold, log)
 		parts.sweeper = retention.New(parts.index, st.Segments(),
 			retention.Policy{DefaultDays: cfg.RetentionDays, CameraDays: st.Cameras().RetentionDays, MinFreeBytes: int64(cfg.MinFreeGB) << 30,
 				MaxDays: func() int { return licensing.Effective().Int(entitlements.RetentionDaysMax) }},
-			retention.Options{ArchiveDir: cfg.ArchiveDir, Logger: log.With("component", "retention"), Exports: deps.Exports,
-				OnStorageLow: func(free int64) {
-					log.Error("storage low: archive disk below min_free_gb and nothing left to delete", "free_bytes", free)
-					storageLow.Begin(context.Background(), time.Now(), map[string]any{"free_bytes": free, "min_free_gb": parts.sweeper.Limits().MinFreeBytes >> 30})
-				},
-				OnStorageOK: func(int64) { storageLow.End(context.Background(), time.Now()) },
-			})
+			storageHooks(retention.Options{ArchiveDir: cfg.ArchiveDir, Logger: log.With("component", "retention"), Exports: deps.Exports},
+				storageLow, parts.recording.ArchivePresent, func() int64 { return parts.sweeper.Limits().MinFreeBytes >> 30 }, time.Now, log))
 		deps.Deletions = parts.sweeper
 		parts.disk = diskhealth.New(diskhealth.Options{ArchiveDir: cfg.ArchiveDir, EngineLog: filepath.Join(paths.Data, "engine", "mediamtx.log"),
 			// disk.failed stays on the timeline; the cloud hears recording.stopped instead (#172).
 			Failing: diskEpisode(st, parts.agent, hiveagent.EventDiskFailing, true, log), Failed: diskEpisode(st, parts.agent, hiveagent.EventDiskFailed, false, log),
 			Logger: log.With("component", "diskhealth")})
 		// The overview and the owner's retention and floor (#150): hive.yaml and the running sweeper.
-		deps.Storage = &hiveapp.StorageControl{Paths: paths, ArchiveDir: cfg.ArchiveDir, Rules: parts.sweeper, ExportMaxBytes: int64(cfg.ExportMaxGB) << 30, Health: parts.disk.Report}
+		deps.Storage = &hiveapp.StorageControl{Paths: paths, ArchiveDir: cfg.ArchiveDir, Rules: parts.sweeper, ExportMaxBytes: int64(cfg.ExportMaxGB) << 30, Health: parts.disk.Report,
+			Strays: parts.index.Strays}
 		parts.cameras = motion.NewWatcher(st.Cameras(), parts.motion, motion.WatchOptions{Logger: log.With("component", "motion")})
 		deps.Notify = func() { parts.ingest.Notify(); parts.cameras.Notify() }
 		deps.Index = parts.index
 		deps.Engine = eng
-		parts.health = health.New(st.Cameras(), eng, health.Options{
-			Logger:   log.With("component", "health"),
-			OnSample: parts.care.Observe,
-			OnEvent: func(e health.Event) {
-				log.Info("camera event", "kind", e.Kind, "camera", e.Camera)
-				ev := store.Event{Camera: e.Camera, Kind: e.Kind, At: e.At, Data: e.Data}
-				id, err := st.Events().Append(context.Background(), ev)
-				if err != nil {
-					log.Error("store event", "err", err)
-				}
-				ev.ID = id // 0 when the write failed: the cloud then keys on camera and time
-				parts.agent.EmitEvent(ev)
-			},
-		})
+		parts.health = health.New(st.Cameras(), eng, healthOptions(st, parts.agent, parts.care.Observe, log))
 		deps.Health = parts.health
 		parts.locator = newLocator(st, parts, log)
 		deps.Locator = parts.locator
@@ -220,6 +211,156 @@ func diskEpisode(st *store.Store, agent *hiveagent.Agent, kind string, send bool
 			log.Error("action log", "err", err)
 		}
 	}))
+}
+
+// healthOptions wires the health monitor: samples to camera care, camera
+// events stored on the timeline and queued for the cloud with their row
+// id, retired cameras to the cloud, and at a start the last run's word on
+// a camera (offlineTold).
+func healthOptions(st *store.Store, agent *hiveagent.Agent, sample func(health.Sample), log *slog.Logger) health.Options {
+	return health.Options{
+		Logger:      log.With("component", "health"),
+		OnSample:    sample,
+		OnRetired:   retiredEvent(agent),
+		OfflineTold: offlineTold(st, log),
+		OnEvent: func(e health.Event) {
+			log.Info("camera event", "kind", e.Kind, "camera", e.Camera)
+			ev := store.Event{Camera: e.Camera, Kind: e.Kind, At: e.At, Data: e.Data}
+			id, err := st.Events().Append(context.Background(), ev)
+			if err != nil {
+				log.Error("store event", "err", err)
+			}
+			ev.ID = id // 0 when the write failed: the cloud then keys on camera and time
+			agent.EmitEvent(ev)
+		},
+	}
+}
+
+// retiredEvent tells the cloud that a camera disabled or removed while
+// offline is no longer watched, so it ends the camera's Outage silently
+// (ADR-0021 amendment 2026-12-22): on the plain queue, behind the
+// camera.offline it ends, so a reconnect never delivers it first (#184
+// review); with the camera id and the reason only, never its name,
+// address or credentials.
+func retiredEvent(agent *hiveagent.Agent) func(health.Retired) {
+	return func(r health.Retired) {
+		agent.EmitAt(hiveagent.EventCameraRetired, r.At, map[string]any{"camera": r.Camera, "reason": r.Reason})
+	}
+}
+
+// offlineTold says whether the last run told the cloud a camera offline
+// and never back online: its newest stored camera event is camera.offline
+// (#184 review). The health monitor then does not tell it again at the
+// start; the cloud's Outage is still open. A store error tells it again.
+func offlineTold(st *store.Store, log *slog.Logger) func(string) bool {
+	return func(camera string) bool {
+		e, ok, err := st.Events().Latest(context.Background(), camera, "camera.online", "camera.offline")
+		if err != nil {
+			log.Warn("last camera event", "camera", camera, "err", err)
+		}
+		return ok && e.Kind == "camera.offline"
+	}
+}
+
+// storageHooks wires the sweeper's verdicts into the storage.low episode
+// (storageWatch): a low sweep begins it, an ok sweep counts towards its
+// end, the space rule switched off ends it; and the space rule runs only
+// while present says the archive is there (#184 review), a sweep that
+// finds it away breaking the hold.
+func storageHooks(o retention.Options, w *storageWatch, present func() bool, minFreeGB func() int64, now func() time.Time, log *slog.Logger) retention.Options {
+	o.OnStorageLow = func(free int64) {
+		log.Error("storage low: archive disk below min_free_gb and nothing left to delete", "free_bytes", free)
+		w.Low(now(), map[string]any{"free_bytes": free, "min_free_gb": minFreeGB()})
+	}
+	o.OnStorageOK = func(int64) { w.OK(now()) }
+	o.OnSpaceOff = func() { w.Off(now()) }
+	o.Present = func() bool {
+		if present() {
+			return true
+		}
+		w.Away()
+		return false
+	}
+	return o
+}
+
+// storageHold is how long the space target must hold, sweep after sweep,
+// before storage.low ends (#184 review). The sweep runs every 5 minutes;
+// a disk kept near its floor by other data alternates between low and ok
+// as each sweep deletes what was recorded since the last.
+const storageHold = 30 * time.Minute
+
+// storageWatch is the hive's storage.low (ADR-0021 amendment 2026-12-22):
+// the sweeper's verdicts become one episode whose start and end (storage.ok)
+// send tells the cloud. Low begins it; the target met ends it only after it
+// held for hold without a low sweep or an away archive between, stamped
+// with the first sweep of that run; the space rule switched off ends it at once with the reason
+// rule_off. A sweep that found the archive away calls nothing. An episode
+// the last run left open is adopted without being sent again, so the first
+// sweep continues it or ends it with its id.
+type storageWatch struct {
+	cond *events.Condition
+	hold time.Duration
+	send func(store.Event, string)
+
+	mu      sync.Mutex // the Condition's calls run under it, observe included
+	okSince time.Time  // the first sweep of the run that met the target; zero: none
+	reason  string     // the reason of the end under way
+}
+
+func newStorageWatch(ctx context.Context, st *store.Store, send func(store.Event, string), hold time.Duration, log *slog.Logger) *storageWatch {
+	w := &storageWatch{hold: hold, send: send}
+	w.cond = events.NewCondition(st.Events(), "", hiveagent.EventStorageLow, events.WithLogger(log), events.Observe(w.observe))
+	open, ok, err := st.Events().Open(ctx, "", hiveagent.EventStorageLow)
+	if err != nil {
+		log.Error("open storage.low", "err", err)
+	}
+	if ok {
+		w.cond.Adopt(open)
+	}
+	return w
+}
+
+// observe runs inside the Condition's Begin and End, under w.mu.
+func (w *storageWatch) observe(e store.Event) { w.send(e, w.reason) }
+
+// Low is a sweep that could not meet the target: the episode begins or
+// goes on.
+func (w *storageWatch) Low(at time.Time, data any) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.okSince = time.Time{}
+	w.cond.Begin(context.Background(), at, data)
+}
+
+// OK is a sweep that met the target.
+func (w *storageWatch) OK(at time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.okSince.IsZero() {
+		w.okSince = at
+	}
+	if at.Sub(w.okSince) >= w.hold {
+		w.cond.End(context.Background(), w.okSince)
+	}
+}
+
+// Away is a sweep that found the archive away: it judged nothing, and the
+// target must hold afresh once the archive is back (#184 review 2).
+func (w *storageWatch) Away() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.okSince = time.Time{}
+}
+
+// Off is a sweep with the space rule switched off: the owner's act ends
+// the episode, without a judgement of the disk.
+func (w *storageWatch) Off(at time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.okSince, w.reason = time.Time{}, hiveagent.ReasonRuleOff
+	w.cond.End(context.Background(), at)
+	w.reason = ""
 }
 
 // stallFor is how long no segment may start while a camera is online
@@ -291,9 +432,10 @@ func recordingAlarm(agent *hiveagent.Agent, st *store.Store, log *slog.Logger) f
 }
 
 // closeOpenEvents ends the lasting Events a crash left open (ADR-0020): the
-// conditions are measured afresh and begin again if they still hold.
+// conditions are measured afresh and begin again if they still hold. An
+// open storage.low stays open: its Condition adopts it (newStorageWatch).
 func closeOpenEvents(ctx context.Context, st *store.Store, log *slog.Logger) {
-	if n, err := st.Events().CloseOpen(ctx); err != nil {
+	if n, err := st.Events().CloseOpen(ctx, hiveagent.EventStorageLow); err != nil {
 		log.Error("close open events", "err", err)
 	} else if n > 0 {
 		log.Info("closed events left open by the last run", "count", n)

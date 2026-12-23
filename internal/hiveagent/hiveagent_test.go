@@ -387,7 +387,7 @@ func TestLicenseSetVerifiesStoresRestoresAndGates(t *testing.T) {
 	// Restart: the stored license is restored; after grace the Free seed applies.
 	lic2 := hiveagent.NewLicensing(func() time.Time { return now })
 	ag2 := hiveagent.New(hiveagent.Deps{Store: st, Verifier: ver, License: lic2, Version: "t", Now: func() time.Time { return now }})
-	ag2.LoadLicense(context.Background())
+	ag2.Restore(context.Background())
 	if lic2.State() != auth.LicenseValid {
 		t.Fatalf("restored = %s", lic2.State())
 	}

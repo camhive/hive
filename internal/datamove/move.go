@@ -9,9 +9,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/camhive/hive/internal/archive"
 	"github.com/camhive/hive/internal/hiveconfig"
 	"github.com/camhive/hive/internal/retention"
 	"github.com/camhive/hive/internal/store"
@@ -380,6 +382,7 @@ func (m *mover) copyArchive(ctx context.Context, res *Result) error {
 	if err := m.copySegments(ctx, l.root, take, res); err != nil {
 		return err
 	}
+	m.dropEarlier(take, l.segments)
 	fmt.Fprintf(m.o.Progress, "copied and verified %d archive segments (%s)\n", res.CopiedSegments, size(res.CopiedBytes))
 	return nil
 }
@@ -435,11 +438,17 @@ func (m *mover) copySegments(ctx context.Context, root string, take []segment, r
 	return nil
 }
 
-// onNewDisk is the segments' sizes already on the new disk.
+// onNewDisk is the segments' sizes already on the new disk. A segment
+// an earlier, interrupted run copied before the old hive filed it into
+// its day directory (ADR-0009 addendum) is moved there on the new disk
+// too, not copied again.
 func (m *mover) onNewDisk(segs []segment) (map[string]int64, error) {
 	have := map[string]int64{}
 	for _, s := range segs {
 		st, err := os.Stat(filepath.Join(m.newArchive(), s.rel))
+		if errors.Is(err, fs.ErrNotExist) {
+			st, err = m.takeOver(s)
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -449,6 +458,75 @@ func (m *mover) onNewDisk(segs []segment) (map[string]int64, error) {
 		have[s.rel] = st.Size()
 	}
 	return have, nil
+}
+
+// takeOver moves an earlier run's copy of s from its stream directory
+// into its day directory on the new disk, when it is as big as s; the
+// copy step then checks it as it checks any copy (size and time).
+func (m *mover) takeOver(s segment) (fs.FileInfo, error) {
+	flat := flatRel(s.rel)
+	if flat == s.rel {
+		return nil, fs.ErrNotExist
+	}
+	from, to := filepath.Join(m.newArchive(), flat), filepath.Join(m.newArchive(), s.rel)
+	if st, err := os.Stat(from); err != nil || st.Size() != s.size {
+		return nil, fs.ErrNotExist
+	}
+	if err := os.MkdirAll(filepath.Dir(to), 0o750); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(from, to); err != nil {
+		return nil, err
+	}
+	syncDir(filepath.Dir(to))
+	syncDir(filepath.Dir(from))
+	return os.Stat(to)
+}
+
+// dropEarlier removes from the new disk the copies an earlier run made of
+// the segments now copied, in a shape the old disk no longer has: in the
+// stream directory for one filed since, plain for one sealed since. They
+// are the move's own copies, of footage the new disk now holds in its
+// current shape; a path the old disk still has is never removed.
+func (m *mover) dropEarlier(take []segment, all []segment) {
+	current := make(map[string]bool, len(all))
+	for _, s := range all {
+		current[s.rel] = true
+	}
+	for _, s := range take {
+		if _, err := os.Stat(filepath.Join(m.newArchive(), s.rel)); err != nil {
+			continue // not copied (unreadable): its earlier copy is all the new disk has
+		}
+		for _, rel := range earlierRels(s.rel) {
+			if !current[rel] {
+				_ = os.Remove(filepath.Join(m.newArchive(), rel))
+			}
+		}
+	}
+}
+
+// flatRel is where a segment at rel lay before it was filed: its stream
+// directory (rel itself when it lies there).
+func flatRel(rel string) string {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) != 4 {
+		return rel
+	}
+	return filepath.Join(parts[0], parts[1], parts[3])
+}
+
+// earlierRels are the shapes a segment at rel had before: unfiled, and
+// plain when it is sealed.
+func earlierRels(rel string) []string {
+	var out []string
+	for _, r := range []string{rel, strings.TrimSuffix(rel, archive.SealedExt)} {
+		for _, e := range []string{r, flatRel(r)} {
+			if e != rel && !slices.Contains(out, e) {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
 }
 
 // left notes what stays behind.

@@ -287,3 +287,21 @@ func TestHandSetZeroFloorStands(t *testing.T) {
 		t.Fatalf("a floor of 0 from the app: %d %v", r.Status, r.Body)
 	}
 }
+
+// #173: second copies of segments the index does not hold (left beside
+// their segment) take archive space retention does not free to make room: the archive's
+// bytes count them, the forecast does not plan with them.
+func TestStorageCountsSecondCopiesInTheArchive(t *testing.T) {
+	f := newStorageFixture(t)
+	f.control.Strays = func() (int, int64) { return 2, 5 * gigabyte }
+	r := f.do(t, "GET", "/v0/storage", f.token(t, auth.RoleOwner, "*"), nil)
+	if r.Status != 200 {
+		t.Fatalf("%d %v", r.Status, r.Body)
+	}
+	if got := r.Body["disk"].(map[string]any)["archive_bytes"]; got != float64(8*48*gigabyte+5*gigabyte) {
+		t.Fatalf("archive_bytes = %v", got)
+	}
+	if fc := r.Body["forecast"].(map[string]any); fc["disk_days"] != float64(11) {
+		t.Fatalf("forecast = %v", fc)
+	}
+}

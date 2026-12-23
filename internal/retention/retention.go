@@ -101,6 +101,8 @@ type Options struct {
 	Now          func() time.Time // default: time.Now
 	OnStorageLow func(free int64) // called when the space target cannot be met
 	OnStorageOK  func(free int64) // called when a sweep meets the space target
+	OnSpaceOff   func()           // called by every sweep with the space rule switched off (MinFreeBytes 0)
+	Present      func() bool      // whether the archive is there to measure; default: always
 	ArchiveDir   string           // the volume to measure
 	Logger       *slog.Logger
 	Exports      Exports // old exports to remove first; nil: none
@@ -157,6 +159,12 @@ func New(idx *archive.Index, repo *store.Segments, policy Policy, opts Options) 
 	}
 	if opts.OnStorageOK == nil {
 		opts.OnStorageOK = func(int64) {}
+	}
+	if opts.OnSpaceOff == nil {
+		opts.OnSpaceOff = func() {}
+	}
+	if opts.Present == nil {
+		opts.Present = func() bool { return true }
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
@@ -216,7 +224,9 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 
 // ageThenSpace applies the age rule, then the space rule. When the
 // cameras' own retention cannot be read the age rule deletes nothing but
-// the space rule still runs: a full disk would stop recording.
+// the space rule still runs: a full disk would stop recording. The space
+// rule switched off says so (OnSpaceOff); while the archive is not there
+// (Present) it does not run and judges nothing (#184 review).
 func (s *Sweeper) ageThenSpace(ctx context.Context, p Policy, segs []archive.Segment, now time.Time, rep *Report) error {
 	remaining, err := s.byAge(ctx, p, segs, now, rep)
 	if err != nil && !errors.Is(err, errCameraDays) {
@@ -224,6 +234,12 @@ func (s *Sweeper) ageThenSpace(ctx context.Context, p Policy, segs []archive.Seg
 	}
 	if p.MinFreeBytes == 0 {
 		s.spaceActive.Store(false)
+		s.opts.OnSpaceOff()
+		return err
+	}
+	if !s.opts.Present() { // free space would measure another disk; deleting would only drop index rows
+		s.spaceActive.Store(false)
+		s.log.Warn("space rule skipped: the archive is not there")
 		return err
 	}
 	return errors.Join(err, s.freeSpace(ctx, p.MinFreeBytes, remaining, rep))
@@ -319,17 +335,31 @@ func (s *Sweeper) spaceDone(free, want int64, rep *Report) {
 	s.opts.OnStorageOK(free)
 }
 
-// remove deletes the file (a missing file is fine), the index row and logs it.
+// remove deletes every copy of the segment wherever the hive has filed or
+// sealed it since its row was read (a file that is gone is fine), the
+// index row, and logs it. When the segment went but a copy of it could
+// not be removed, the deletion is logged and the copy that stayed is the
+// error; when nothing could be removed, nothing is logged.
 func (s *Sweeper) remove(ctx context.Context, seg archive.Segment, reason string, rep *Report) error {
-	if err := s.opts.FS.Remove(seg.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("retention: remove %s: %w", seg.Path, err)
+	removed, stayed := s.idx.RemoveFile(seg, s.opts.FS.Remove)
+	switch {
+	case errors.Is(stayed, os.ErrNotExist):
+		stayed = nil
+	case stayed != nil && removed == "":
+		return fmt.Errorf("retention: remove %s: %w", seg.Path, stayed)
 	}
 	if err := s.idx.Delete(ctx, seg.Camera, seg.Stream, seg.Start); err != nil {
 		return err
 	}
 	rep.Bytes += seg.Bytes
 	s.log.Info("segment deleted", "camera", seg.Camera, "stream", seg.Stream, "start", seg.Start, "bytes", seg.Bytes, "reason", reason)
-	return s.repo.LogDeletion(ctx, store.Deletion{DeletedAt: s.opts.Now().UTC(), Camera: seg.Camera, Stream: seg.Stream, Start: seg.Start, Bytes: seg.Bytes, Reason: reason})
+	if err := s.repo.LogDeletion(ctx, store.Deletion{DeletedAt: s.opts.Now().UTC(), Camera: seg.Camera, Stream: seg.Stream, Start: seg.Start, Bytes: seg.Bytes, Reason: reason}); err != nil {
+		return err
+	}
+	if stayed != nil {
+		return fmt.Errorf("retention: %s deleted, but a copy of it stays: %w", removed, stayed)
+	}
+	return nil
 }
 
 // Run sweeps now and then every interval until ctx is cancelled.
@@ -356,8 +386,15 @@ func FreeSpace(dir string) (int64, error) { return osFS{}.Free(dir) }
 // osFS is the real filesystem.
 type osFS struct{}
 
-// Remove deletes a file.
-func (osFS) Remove(path string) error { return os.Remove(path) }
+// Remove deletes a file, and the day directory it lay in when that left
+// it empty (ADR-0009 addendum).
+func (osFS) Remove(path string) error {
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	archive.RemoveEmptyDay(path)
+	return nil
+}
 
 // Modified returns a file's last write time.
 func (osFS) Modified(path string) (time.Time, error) {

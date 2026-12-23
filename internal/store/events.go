@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -60,13 +61,55 @@ func (r *Events) End(ctx context.Context, id int64, end time.Time) error {
 }
 
 // CloseOpen ends every Event still going on at its own start: after a crash
-// nothing knows how long it lasted. It returns how many it closed.
-func (r *Events) CloseOpen(ctx context.Context) (int64, error) {
-	res, err := r.s.db.ExecContext(ctx, `UPDATE event SET end_utc=at_utc WHERE end_utc IS NULL`)
+// nothing knows how long it lasted. Events of the kinds in keep stay open:
+// their Condition adopts them (Open). It returns how many it closed.
+func (r *Events) CloseOpen(ctx context.Context, keep ...string) (int64, error) {
+	kinds, _ := json.Marshal(append([]string{}, keep...))
+	res, err := r.s.db.ExecContext(ctx, `UPDATE event SET end_utc=at_utc WHERE end_utc IS NULL
+		AND kind NOT IN (SELECT value FROM json_each(?))`, string(kinds))
 	if err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// Open returns the newest Event of a camera ("" for the hive) and kind
+// that is still going on; ok is false when there is none.
+func (r *Events) Open(ctx context.Context, camera, kind string) (Event, bool, error) {
+	var e Event
+	var at, data string
+	err := r.s.db.QueryRowContext(ctx, `SELECT id, camera, kind, at_utc, data_json FROM event
+		WHERE camera=? AND kind=? AND end_utc IS NULL ORDER BY at_utc DESC, id DESC LIMIT 1`, camera, kind).Scan(&e.ID, &e.Camera, &e.Kind, &at, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, false, nil
+	}
+	if err != nil {
+		return Event{}, false, err
+	}
+	e.At, _ = parseTS(at)
+	e.Data = json.RawMessage(data)
+	return e, true, nil
+}
+
+// Latest returns a camera's newest Event ("" for the Hive) of the given
+// kinds, the one written last (the row id: AUTOINCREMENT never reuses or
+// reorders), not the latest by time, which a clock stepped back would
+// mislead; ok is false when there is none.
+func (r *Events) Latest(ctx context.Context, camera string, kinds ...string) (Event, bool, error) {
+	ks, _ := json.Marshal(append([]string{}, kinds...))
+	var e Event
+	var at, data string
+	err := r.s.db.QueryRowContext(ctx, `SELECT id, camera, kind, at_utc, data_json FROM event
+		WHERE camera=? AND kind IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT 1`, camera, string(ks)).Scan(&e.ID, &e.Camera, &e.Kind, &at, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, false, nil
+	}
+	if err != nil {
+		return Event{}, false, err
+	}
+	e.At, _ = parseTS(at)
+	e.Data = json.RawMessage(data)
+	return e, true, nil
 }
 
 // Range returns a camera's events and the hive-level ones that overlap

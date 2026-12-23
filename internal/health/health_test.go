@@ -3,6 +3,7 @@ package health_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -201,5 +202,163 @@ func TestRunPollsOnInterval(t *testing.T) {
 	}
 	if len(rec.kinds()) == 0 {
 		t.Fatal("Run never polled")
+	}
+}
+
+// A camera disabled or removed while it is offline, or not seen online
+// since the hive started, is retired (ADR-0021 amendment 2026-12-22): the
+// cloud ends its camera.offline Outage from the camera id alone. An online
+// one is not: it has no Outage to end.
+func TestACameraDisabledOrRemovedWhileOfflineIsRetired(t *testing.T) {
+	eng := &statusEngine{status: map[string]video.Status{}, err: map[string]error{}}
+	a, b, c, d := cam(t, "a"), cam(t, "b"), cam(t, "c"), cam(t, "d")
+	st := &memStore{cams: []camera.Camera{a, b, c, d}}
+	var mu sync.Mutex
+	var retired []health.Retired
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	m := health.New(st, eng, health.Options{OfflineAfter: 1, Now: func() time.Time { return now },
+		OnRetired: func(r health.Retired) { mu.Lock(); retired = append(retired, r); mu.Unlock() }})
+	ctx := context.Background()
+	for _, x := range []camera.Camera{a, b, c} {
+		eng.set(string(x.ID), "main", video.Status{Ready: true}, nil)
+	}
+	_ = m.Poll(ctx) // a, b, c online; d never seen online
+	eng.set(string(a.ID), "main", video.Status{}, errors.New("down"))
+	eng.set(string(b.ID), "main", video.Status{}, errors.New("down"))
+	_ = m.Poll(ctx) // a and b offline
+	off := false
+	a2, _ := a.Update(camera.Patch{Enabled: &off}, now)
+	c2, _ := c.Update(camera.Patch{Enabled: &off}, now)
+	st.mu.Lock()
+	st.cams = []camera.Camera{a2, c2} // a disabled offline, b removed offline, c disabled online, d removed never online
+	st.mu.Unlock()
+	_ = m.Poll(ctx)
+	_ = m.Poll(ctx) // nothing twice
+
+	mu.Lock()
+	defer mu.Unlock()
+	got := map[string]string{}
+	for _, r := range retired {
+		if !r.At.Equal(now) {
+			t.Errorf("%s retired at %v", r.Camera, r.At)
+		}
+		got[r.Camera] = r.Reason
+	}
+	want := map[string]string{string(a.ID): "disabled", string(b.ID): "removed", string(d.ID): "removed"}
+	if len(retired) != len(want) || len(got) != len(want) {
+		t.Fatalf("retired %+v, want %v", retired, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("retired %+v, want %v", retired, want)
+		}
+	}
+}
+
+// A camera that was never online in this run still raises camera.offline
+// (#184 review): re-enabled after it was disabled while offline (its
+// Outage ended with camera.retired), added while down, or down when the
+// hive starts with the last stored camera event an online one. A camera
+// whose camera.offline the last run told (OfflineTold) is not told again
+// at the start: the cloud's Outage is still open and still reminds.
+func TestACameraNeverOnlineInThisRunRaisesOffline(t *testing.T) {
+	eng := &statusEngine{status: map[string]video.Status{}, err: map[string]error{}}
+	a, b, c := cam(t, "a"), cam(t, "b"), cam(t, "c")
+	st := &memStore{cams: []camera.Camera{a, b}}
+	rec := &recorder{}
+	told := map[string]bool{string(b.ID): true} // the last run told b's offline
+	clock := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	tick := func() time.Time { clock = clock.Add(time.Minute); return clock } // one poll a minute: past FirstConnectGrace
+	m := health.New(st, eng, health.Options{OfflineAfter: 2, OnEvent: rec.on, OfflineTold: func(id string) bool { return told[id] }, Now: tick})
+	ctx := context.Background()
+	for _, x := range []camera.Camera{a, b, c} {
+		eng.set(string(x.ID), "main", video.Status{}, errors.New("down"))
+	}
+	_ = m.Poll(ctx)
+	_ = m.Poll(ctx) // a down since the start: told; b: told by the last run
+	if got := rec.kinds(); !slices.Equal(got, []string{"camera.offline:" + string(a.ID)}) {
+		t.Fatalf("at the start: %v", got)
+	}
+	_ = m.Poll(ctx) // nothing twice
+	if got := rec.kinds(); len(got) != 1 {
+		t.Fatalf("told twice: %v", got)
+	}
+
+	off, on := false, true
+	a2, _ := a.Update(camera.Patch{Enabled: &off}, time.Now())
+	st.mu.Lock()
+	st.cams = []camera.Camera{a2, b}
+	st.mu.Unlock()
+	_ = m.Poll(ctx) // a disabled while offline: retired
+	a3, _ := a2.Update(camera.Patch{Enabled: &on}, time.Now())
+	st.mu.Lock()
+	st.cams = []camera.Camera{a3, b, c} // a enabled again, c added, both still down
+	st.mu.Unlock()
+	_ = m.Poll(ctx)
+	_ = m.Poll(ctx)
+	got := rec.kinds()[1:]
+	slices.Sort(got)
+	want := []string{"camera.offline:" + string(a.ID), "camera.offline:" + string(c.ID)}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("after enabling and adding: %v, want %v", got, want)
+	}
+
+	eng.set(string(b.ID), "main", video.Status{Ready: true}, nil)
+	_ = m.Poll(ctx) // b's recovery is told: it ends the cloud's Outage
+	if got := rec.kinds(); got[len(got)-1] != "camera.online:"+string(b.ID) {
+		t.Fatalf("b back: %v", got)
+	}
+}
+
+// A stream not yet seen online in this run gets FirstConnectGrace before
+// it is told offline (#184 review 2): at a start or an enable the engine
+// is still connecting, and a slow camera (a Raspberry Pi with several)
+// would leave a false offline on the timeline. A camera that was online
+// and dropped is told after OfflineAfter polls, as before.
+func TestASlowFirstConnectIsNoOutageButADropStillIs(t *testing.T) {
+	eng := &statusEngine{status: map[string]video.Status{}, err: map[string]error{}}
+	a, b := cam(t, "a"), cam(t, "b")
+	st := &memStore{cams: []camera.Camera{a, b}}
+	rec := &recorder{}
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	m := health.New(st, eng, health.Options{OfflineAfter: 2, OnEvent: rec.on, Now: func() time.Time { return now }})
+	ctx := context.Background()
+	eng.set(string(a.ID), "main", video.Status{}, errors.New("connecting"))
+	eng.set(string(b.ID), "main", video.Status{Ready: true}, nil)
+	for s := 0; s <= 10; s += 5 { // polls at 0, 5 and 10 s; a is ready from 8 s
+		if s == 10 {
+			eng.set(string(a.ID), "main", video.Status{Ready: true}, nil)
+		}
+		now = now.Add(5 * time.Second)
+		_ = m.Poll(ctx)
+	}
+	want := []string{"camera.online:" + string(b.ID), "camera.online:" + string(a.ID)}
+	if got := rec.kinds(); !slices.Equal(got, want) {
+		t.Fatalf("slow first connect: %v, want %v", got, want)
+	}
+
+	eng.set(string(b.ID), "main", video.Status{}, errors.New("down"))
+	for range 2 {
+		now = now.Add(5 * time.Second)
+		_ = m.Poll(ctx)
+	}
+	if got := rec.kinds(); len(got) != 3 || got[2] != "camera.offline:"+string(b.ID) {
+		t.Fatalf("a drop waited for the grace: %v", got)
+	}
+
+	eng.set(string(a.ID), "main", video.Status{}, errors.New("down")) // never up again after a restart of the monitor
+	m2 := health.New(st, eng, health.Options{OfflineAfter: 2, OnEvent: rec.on, Now: func() time.Time { return now }})
+	for range 2 {
+		now = now.Add(5 * time.Second)
+		_ = m2.Poll(ctx)
+	}
+	if got := rec.kinds(); len(got) != 3 {
+		t.Fatalf("told within the grace: %v", got)
+	}
+	now = now.Add(health.FirstConnectGrace)
+	_ = m2.Poll(ctx)
+	if got := rec.kinds(); len(got) != 5 || got[3] != "camera.offline:"+string(a.ID) || got[4] != "camera.offline:"+string(b.ID) {
+		t.Fatalf("after the grace: %v", got)
 	}
 }

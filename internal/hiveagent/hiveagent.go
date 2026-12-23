@@ -73,6 +73,9 @@ type Agent struct {
 	relay  *Relay   // tunnel.open target; nil until SetRelay
 	tls    *TLSInfo // LAN TLS listener; nil until SetTLS
 	alarms *alarmLane
+
+	revMu   sync.Mutex // one writer for the revocations: verifier and stored copy change together
+	revCopy copyState  // what the stored revocations are worth against the verifier's
 }
 
 // MaxQueuedEvents bounds the offline event buffer; oldest are dropped.
@@ -359,8 +362,9 @@ func storeErr(err error) *protocol.Result {
 }
 
 // Cloud-pushed state: stored as given and applied where the hive has a
-// consumer today (keys → verifier, revocations → verifier). Grants and
-// license are kept for #38 (hive-side enforcement) and shown in diagnostics.
+// consumer today (keys → verifier). Grants are kept for #38 (hive-side
+// enforcement) and shown in diagnostics; the license and the revocations
+// have their own files (license.go, revocations.go).
 const (
 	StateKeys    = "keys"
 	StateGrants  = "grants"
@@ -426,28 +430,6 @@ func LoadKeys(ctx context.Context, st *store.Store) (auth.Keys, bool) {
 		return nil, false
 	}
 	return in.Keys, true
-}
-
-func (a *Agent) sessionRevoke(ctx context.Context, args json.RawMessage) protocol.Result {
-	var in struct {
-		SessionID string    `json:"session_id"`
-		Until     time.Time `json:"until"`
-	}
-	if r := decodeArgs(args, &in); r != nil {
-		return *r
-	}
-	if in.SessionID == "" {
-		return protocol.Fail(protocol.ErrCodeInvalid, "session_id is required")
-	}
-	if in.Until.IsZero() {
-		in.Until = a.d.Now().Add(auth.MaxOnlineTTL)
-	}
-	if a.d.Verifier == nil {
-		return protocol.Fail(protocol.ErrCodeNotReady, "verifier not available")
-	}
-	a.d.Verifier.Revoke(in.SessionID, in.Until)
-	a.record(ctx, "session.revoke", in.SessionID, map[string]any{"until": in.Until})
-	return protocol.Succeed(nil)
 }
 
 func (a *Agent) diagBundle(ctx context.Context, _ json.RawMessage) protocol.Result {

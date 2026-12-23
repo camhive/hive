@@ -34,6 +34,7 @@ type StorageControl struct {
 	Disk           func(dir string) (retention.Disk, error) // nil: retention.DiskOf
 	Now            func() time.Time                         // nil: time.Now
 	Health         func() diskhealth.Report                 // the archive disk's last check (#155); nil: not watched
+	Strays         func() (files int, bytes int64)          // second copies of segments the index does not hold (archive.Index.Strays); nil: none
 
 	mu sync.Mutex // one change of hive.yaml and the sweeper at a time
 }
@@ -225,6 +226,18 @@ func (s *StorageControl) disk() (retention.Disk, error) {
 	return retention.DiskOf(s.ArchiveDir)
 }
 
+// strays is the bytes of second copies in the archive (ADR-0009
+// addendum): archive space retention frees only with the segment they
+// copy, never to make room, so the forecast leaves
+// them out.
+func (s *StorageControl) strays() int64 {
+	if s.Strays == nil {
+		return 0
+	}
+	_, n := s.Strays()
+	return n
+}
+
 func (s *StorageControl) now() time.Time {
 	if s.Now != nil {
 		return s.Now()
@@ -276,7 +289,7 @@ func (a *api) storage(ctx context.Context, s *StorageControl) (storageView, erro
 			RetentionDays: o.RetentionDays, FollowsHive: !o.OwnRetention, EffectiveDays: o.EffectiveDays, exists: exists}
 	}
 	limits := s.Rules.Limits()
-	view.Disk = diskView{TotalBytes: in.Disk.Total, ArchiveBytes: in.ArchiveBytes, ExportBytes: in.ExportBytes, FreeBytes: in.Disk.Free, Health: healthView(s.Health)}
+	view.Disk = diskView{TotalBytes: in.Disk.Total, ArchiveBytes: in.ArchiveBytes + s.strays(), ExportBytes: in.ExportBytes, FreeBytes: in.Disk.Free, Health: healthView(s.Health)}
 	view.Settings = storageSettings{RetentionDays: limits.DefaultDays, MinFreeGB: int(limits.MinFreeBytes >> 30), ExportMaxGB: int(s.ExportMaxBytes >> 30),
 		RetentionDaysMax: s.Rules.RetentionCap()}
 	view.Forecast = forecastView{BytesPerDay: out.BytesPerDay, CapacityBytes: out.CapacityBytes, DiskDays: out.DiskDays, HorizonDays: out.HorizonDays,

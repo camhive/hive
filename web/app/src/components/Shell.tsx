@@ -5,6 +5,7 @@ import { useMe, useSignOut } from "@/lib/session";
 import { useCloudReachable } from "@/lib/cloud";
 import { Logo } from "@/components/Logo";
 import { UpdateBanner } from "@/components/UpdateBanner";
+import { MuteBanner } from "@/components/Outages";
 
 export function Shell() {
   const { t, i18n } = useTranslation();
@@ -46,6 +47,7 @@ export function Shell() {
         </div>
       </header>
       <UpdateBanner />
+      <MuteBanner />
       {!reachable && (
         <p role="status" className="px-4 py-2.5 text-sm text-center font-medium" style={{ background: "var(--accent-soft)", color: "var(--accent-text)", borderBottom: "1px solid var(--border)" }} data-testid="cloud-down">
           {t("app.cloudDown")}

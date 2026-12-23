@@ -25,6 +25,7 @@ import { LanAddressStep } from "@/components/LanAddress";
 import { ArchiveLockNotice } from "@/components/ArchiveEncryption";
 import { DiskHealthNotice } from "@/components/DiskHealth";
 import { RecordingStoppedNotice } from "@/components/RecordingStopped";
+import { HiveOutages } from "@/components/Outages";
 import { presenceOf } from "@/lib/archiveAutolock";
 import { useReportPresence } from "@/lib/usePresence";
 
@@ -90,6 +91,7 @@ export function HivePage({ peer, playerDeps }: { peer?: PeerFactory; playerDeps?
       {offers.signIn && decision && <LocalSignIn hive={hive} base={transport.baseFor(hive, decision)} />}
       {offers.address && <LanAddressStep hive={hive} probing={probing} reprobe={reprobe} />}
       <RecordingStoppedNotice hive={hive} client={client} />
+      <HiveOutages hiveId={hive.id} />
       {!open && <ArchiveLockNotice hive={hive} client={client} owner={owner} />}
       {!open && <DiskHealthNotice hive={hive} client={client} owner={owner} />}
       {!hive.online && !local && <p role="alert" className="card muted">{t("live.hiveOffline")}</p>}

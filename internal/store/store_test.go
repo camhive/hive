@@ -13,7 +13,7 @@ import (
 	"github.com/camhive/hive/internal/store"
 )
 
-func open(t *testing.T) *store.Store {
+func open(t testing.TB) *store.Store {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "hive.db")
 	key := make([]byte, 32)

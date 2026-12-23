@@ -58,14 +58,17 @@ You get banners 14, 7 and 1 day before expiry.
 ## Notifications
 
 Camhive tells the owner of a hive when something needs attention. Open
-*Account* → *Notifications* to choose what reaches you and how.
+*Account* → *Notifications* to choose, for each kind, whether it comes by
+e-mail, by push or both, and for outages whether it reminds you. The list
+also has *Recording stopped*, *Disk failing* and *Camera needs attention*
+(see [Troubleshooting](troubleshooting.md)).
 
 | Event | When it is sent | By default |
 |---|---|---|
 | A camera is offline | when it has sent no video for 3 minutes; a camera back within that time sends nothing | e-mail and push |
 | A hive cannot be reached | when it has been disconnected from Camhive for 5 minutes (power cut, internet down) | e-mail and push |
 | Back online | after an offline notification, when the camera or hive is back, on the same channels | as the offline one |
-| Storage low | when the archive disk can no longer keep the free space you set; once each time this starts | e-mail and push |
+| Storage low | when the archive disk can no longer keep the free space you set; and *storage is fine again* when there is room, on the same channels | e-mail and push |
 | Motion | when motion starts on a camera that had none for its cooldown (10 minutes unless you change it); after a push the camera stays silent until it has been quiet that long | push (e-mail is off) |
 
 Push needs a device first (below); until then you get e-mail only.
@@ -88,6 +91,81 @@ Motion has a **When**:
 
 Summaries are counted per hive and in your time zone. Offline and storage
 notifications always come as they happen, because they need you to act.
+
+### Outages remind you until you know
+
+A hive that cannot be reached, a camera that is offline, a hive that
+stopped recording and a hive low on storage are *outages*: Camhive learns
+when they end. Each of them has a **Repeat**:
+
+- *After 30 min, 1 h, then every 6 h* (the default, except for storage
+  low): a reminder 30 minutes after the first notice, one an hour after it,
+  then one every 6 hours while the outage lasts.
+- *Once a day* (the default for storage low: recording goes on, and a disk
+  that fills up stops recording, which reminds on its own), *Every 30
+  minutes*, *Every hour* or *Every 6 hours*.
+- *Never, tell me once*: only the first notice and the one when it is back.
+  Accounts created before reminders existed keep this until they change it.
+
+A reminder says what is still wrong and since when, for example *Still,
+since 14:02 (2 h 5 min)*. Reminders stop when the outage ends, and you get
+the usual *back online*. To stop them before that, press **I know** on the
+push notification, the *I know* link in the e-mail, or *I know* on the hive
+page, which lists the hive's open outages. That stops the reminders of this
+one outage: the next outage reminds again, and you still hear when this
+one is over.
+
+- While a hive cannot be reached, its cameras and its recording do not
+  remind on their own; the hive's reminder covers them.
+- Reminders wait for the end of quiet hours. A reminder not delivered
+  within an hour is dropped, not sent late; the next one follows.
+- If the first notice could not be delivered (your mail server refused
+  it, say), the reminders still come on the cadence.
+- A camera you remove or switch off while it is offline does not remind
+  any more; its outage ends without a *back online*. With a hive up to
+  version 0.1.11 it keeps reminding until you press *I know*: such a hive
+  does not tell Camhive, and Camhive never asks the hive for its cameras
+  (their addresses stay at home). If the hive comes back but its *back
+  online* got lost, Camhive notices the connection within minutes, ends
+  the outage and tells you. A camera you switch on again, or add, while it
+  is down is reported offline like any other.
+- *Storage is fine again* comes once there has been room for half an hour,
+  so a disk that hovers at its limit does not send a message every few
+  minutes. If you set the free space to keep to 0 (off), the outage ends
+  without a message. While the archive disk is missing, Camhive says
+  nothing about storage; you hear that the hive stopped recording instead.
+- *Disk failing* and *Camera needs attention* are warnings: they come once
+  and do not remind. *Storage low* reminds only for hives from version
+  0.1.12 on: older hives do not tell when there is room again, so their
+  warning comes once.
+
+### Mute for a while
+
+Under *Mute*, choose how long (1 hour, 8 hours, until tomorrow 08:00 or
+until a time, at most 14 days), what (everything or one kind) and where
+(all hives or one), then press *Mute*. On a camera's *Notifications* panel,
+*Mute this camera for 8 hours* mutes everything about that camera. A banner
+at the top of the app shows each mute and its end; *Unmute now* ends it
+early.
+
+Nothing muted is delivered, not even later. When the mute ends you get one
+summary per hive of the outages you have not heard of yet and of those
+that ended while it lasted, for example *While muted: Garage* with
+*Garage: offline 14:02 to 15:10*; an outage still going on then reminds
+again on its cadence. Mutes are kept on your account, so they hold on
+every device.
+
+Camhive remembers for each outage when it last told you. If a notice
+could not be delivered on any channel, Camhive tries again on the
+escalating steps until one gets through, even for *Never, tell me once*.
+However you mute,
+unmute and mute again, an outage you have not heard of yet, or one that
+reminds, is told at the latest 14 days after it began or after you last
+heard of it: then one summary of the hive comes even under a mute. A mute
+never makes Camhive tell you something you would not have heard without
+it: an outage set to *Never, tell me once* that you were told of, or one
+you pressed *I know* on, stays quiet. Muted motion does not count towards
+the daily limit.
 
 ### Why motion stays calm
 
@@ -141,8 +219,9 @@ itself on a windy day; see [Cameras](cameras.md#motion-sensitivity).
 - **Quiet hours** hold motion notifications in a daily window, for example
   at night: motion in the window is not pushed, and one summary comes when
   the window ends (*while you slept: 14 motion episodes …*). A summary that
-  would fall into the window waits for its end too. Offline and storage
-  notifications still come at once, because they need you to act.
+  would fall into the window waits for its end too, and so do reminders of
+  outages. The first notice of an outage and storage notifications still
+  come at once, because they need you to act.
 - **Per camera.** Open the camera on its hive page and choose
   *Notifications* to switch motion notifications off for that camera or to
   change its cooldown, how long it must be quiet before it may notify you
@@ -156,8 +235,11 @@ itself on a windy day; see [Cameras](cameras.md#motion-sensitivity).
   it was delivered; for each motion episode it heard of: which hive and
   camera, when, and the summary it waits for, so it can count them and keep
   the cooldown; for quiet episodes waiting for a summary only their number
-  per hive. Never a picture or video, never who is at home. These records
-  are deleted after 30 days.
+  per hive; for each outage: which hive and camera, what kind, when it
+  began and ended, how many reminders went out, when you were last told of
+  it and when you pressed *I know*; for each mute: what it covers and until when. Never a picture or
+  video, never who is at home. These records are deleted after 30 days (an
+  outage 30 days after it ended, a mute 30 days after its end).
 - **Times** in notifications are in your time zone. The app saves your
   browser's zone each time you change these settings; until you do, German
   accounts get German time and all others UTC.
