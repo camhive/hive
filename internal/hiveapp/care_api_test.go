@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/camhive/hive/internal/auth"
+	"github.com/camhive/hive/internal/detect/source"
 	"github.com/camhive/hive/internal/health"
 	"github.com/camhive/hive/internal/hiveapp"
 )
@@ -58,5 +59,24 @@ func TestCameraCareNotReadyWithoutTheEngine(t *testing.T) {
 	f, a, _ := newHealthAPI(t)
 	if r := f.do(t, "GET", "/v0/cameras/"+string(a.ID)+"/care", f.token(t, auth.RoleOwner, "*"), nil); r.Status != 503 {
 		t.Fatalf("care without care: %d", r.Status)
+	}
+}
+
+// The camera page shows what the Object detector looks at (#230), and nothing
+// as long as the hive does not know.
+func TestCameraCareNamesTheDetectionSource(t *testing.T) {
+	views := map[string]*source.View{}
+	f, a, b := newHealthAPI(t, func(d *hiveapp.Deps) {
+		d.Care, d.Detection = fakeCare{}, func(camera string) *source.View { return views[camera] }
+	})
+	views[string(a.ID)] = &source.View{Source: "none", Keyframes: "keyframes_sparse", KeyframeInterval: 20, Snapshot: "unauthorized"}
+	token := f.token(t, auth.RoleOwner, "*")
+	r := f.do(t, "GET", "/v0/cameras/"+string(a.ID)+"/care", token, nil)
+	got, _ := r.Body["detection"].(map[string]any)
+	if r.Body["camera"] != string(a.ID) || got["source"] != "none" || got["keyframes"] != "keyframes_sparse" || got["keyframe_interval_s"] != 20.0 || got["snapshot"] != "unauthorized" {
+		t.Errorf("care: %v", r.Body)
+	}
+	if r := f.do(t, "GET", "/v0/cameras/"+string(b.ID)+"/care", token, nil); r.Status != 200 || r.Body["detection"] != nil {
+		t.Errorf("care of a camera whose source is not known: %d %v", r.Status, r.Body)
 	}
 }

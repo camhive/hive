@@ -77,12 +77,9 @@ extend it.
 
 ## Limits
 
-| | Free | Plus | Pro |
-|---|---|---|---|
-| Members (besides you) | 2 | 4 | 14 |
-| Sharing recipients | 2 | 5 | 15 |
-| Roles | viewer, operator | viewer, operator | viewer, operator |
+You can share cameras with 5 people on Free and with 15 as a Supporter. An
+invitation counts once it is accepted. Both plans have both roles.
 
-Reaching a limit shows a box with the number and a link to *Plan*. Downgrading
-deactivates extra members instead of deleting anything; upgrading restores
-them without new invitations.
+Reaching the limit shows a box with the number and a link to *Plan*. When a
+supporter's term ends, everyone keeps the access they have; you only cannot
+invite more people until you are below the limit.

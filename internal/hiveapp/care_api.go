@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/camhive/hive/internal/auth"
+	"github.com/camhive/hive/internal/detect/source"
 	"github.com/camhive/hive/internal/domain/camera"
 	"github.com/camhive/hive/internal/health"
 	"github.com/camhive/hive/internal/store"
@@ -35,7 +36,18 @@ func (a *api) cameraCare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, a.d.Care.Camera(id))
+	out := careReport{CameraCare: a.d.Care.Camera(id)}
+	if a.d.Detection != nil {
+		out.Detection = a.d.Detection(id)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// careReport is what the camera page shows: camera care, and what the Object
+// detector looks at.
+type careReport struct {
+	health.CameraCare
+	Detection *source.View `json:"detection,omitempty"`
 }
 
 // withCare adds the care summary the app's badges read.

@@ -60,6 +60,12 @@ func (r *Events) End(ctx context.Context, id int64, end time.Time) error {
 	return err
 }
 
+// SetData replaces the data of an event; an unknown id is not an error.
+func (r *Events) SetData(ctx context.Context, id int64, data json.RawMessage) error {
+	_, err := r.s.db.ExecContext(ctx, `UPDATE event SET data_json=? WHERE id=?`, string(data), id)
+	return err
+}
+
 // CloseOpen ends every Event still going on at its own start: after a crash
 // nothing knows how long it lasted. Events of the kinds in keep stay open:
 // their Condition adopts them (Open). It returns how many it closed.
@@ -112,6 +118,31 @@ func (r *Events) Latest(ctx context.Context, camera string, kinds ...string) (Ev
 	return e, true, nil
 }
 
+// Get returns an event by its id; ok is false when there is none.
+func (r *Events) Get(ctx context.Context, id int64) (Event, bool, error) {
+	e, err := scanEvent(r.s.db.QueryRowContext(ctx, `SELECT id, camera, kind, at_utc, end_utc, data_json FROM event WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, false, nil
+	}
+	return e, err == nil, err
+}
+
+// scanEvent reads a row of id, camera, kind, at_utc, end_utc and data_json.
+func scanEvent(row interface{ Scan(dest ...any) error }) (Event, error) {
+	var e Event
+	var at, data string
+	var end sql.NullString
+	if err := row.Scan(&e.ID, &e.Camera, &e.Kind, &at, &end, &data); err != nil {
+		return Event{}, err
+	}
+	e.At, _ = parseTS(at)
+	if end.Valid {
+		e.End, _ = parseTS(end.String)
+	}
+	e.Data = json.RawMessage(data)
+	return e, nil
+}
+
 // Range returns a camera's events and the hive-level ones that overlap
 // [from, to): they begin before to and end at or after from, or still go
 // on. Oldest first.
@@ -124,17 +155,10 @@ func (r *Events) Range(ctx context.Context, camera string, from, to time.Time) (
 	defer func() { _ = rows.Close() }()
 	var out []Event
 	for rows.Next() {
-		var e Event
-		var at, data string
-		var end sql.NullString
-		if err := rows.Scan(&e.ID, &e.Camera, &e.Kind, &at, &end, &data); err != nil {
+		e, err := scanEvent(rows)
+		if err != nil {
 			return nil, err
 		}
-		e.At, _ = parseTS(at)
-		if end.Valid {
-			e.End, _ = parseTS(end.String)
-		}
-		e.Data = json.RawMessage(data)
 		out = append(out, e)
 	}
 	return out, rows.Err()

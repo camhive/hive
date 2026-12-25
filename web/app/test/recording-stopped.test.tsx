@@ -77,6 +77,18 @@ describe("a hive that stopped recording (#172)", () => {
     expect(banner).toHaveTextContent("as the hive last told Camhive");
   });
 
+  it("says what to do about a video engine that does not run, in both languages (#233)", async () => {
+    stub({ info: { not_recording: { since, reason: "engine_down" } } });
+    mount("/hives/hv_1");
+    const banner = await screen.findByTestId("recording-stopped");
+    expect(banner).toHaveTextContent("its video engine does not run");
+    expect(banner).toHaveTextContent("on the hive's computer says why the video engine does not run"); // a taken port is one cause of several
+    expect(banner).not.toHaveTextContent("disk");
+    await i18n.changeLanguage("de");
+    expect(await screen.findByText(/seine Video-Engine läuft nicht/)).toBeInTheDocument();
+    expect(banner).toHaveTextContent("sagt, warum die Video-Engine nicht läuft");
+  });
+
   it("says it in German", async () => {
     await i18n.changeLanguage("de");
     stub({ info: { not_recording: { since, reason: "engine_stalled" } } });

@@ -3,6 +3,7 @@ package camsim
 import (
 	"encoding/xml"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"strings"
@@ -120,14 +121,22 @@ func newONVIFHandlerWithPTZ(cfg *Config, ptz *ptzLog) http.Handler {
 				writeFault(w, "NoProfile", "profile token does not exist")
 				return
 			}
-			writeSOAP(w, http.StatusOK, fmt.Sprintf(
-				`<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>%s</tt:Uri>`+
-					`<tt:InvalidAfterConnect>false</tt:InvalidAfterConnect><tt:InvalidAfterReboot>false</tt:InvalidAfterReboot>`+
-					`<tt:Timeout>PT60S</tt:Timeout></trt:MediaUri></trt:GetStreamUriResponse>`, cfg.streamURI(cam, s)))
+			writeSOAP(w, http.StatusOK, mediaURI("GetStreamUriResponse", cfg.streamURI(cam, s)))
+		case "GetSnapshotUri":
+			cam, s, ok := lookupProfile(cfg, textOf(req.Body, "ProfileToken"))
+			switch {
+			case !ok:
+				writeFault(w, "NoProfile", "profile token does not exist")
+			case !cam.Snapshot:
+				writeFault(w, "ActionNotSupported", req.Action)
+			default:
+				writeSOAP(w, http.StatusOK, mediaURI("GetSnapshotUriResponse", cfg.snapshotURI(cam, s)))
+			}
 		default:
 			writeFault(w, "ActionNotSupported", req.Action)
 		}
 	}))
+	mux.HandleFunc("GET "+snapshotPath+"{profile}", cfg.serveSnapshot)
 	mux.HandleFunc("POST /onvif/ptz_service", cfg.soapEndpoint(func(w http.ResponseWriter, req soapRequest) {
 		handlePTZ(cfg, ptz, w, req)
 	}))
@@ -135,10 +144,15 @@ func newONVIFHandlerWithPTZ(cfg *Config, ptz *ptzLog) http.Handler {
 	return mux
 }
 
-// soapEndpoint parses the envelope, applies the profile's delay and the
-// optional WS-UsernameToken check, then dispatches.
+// soapEndpoint redirects if the camera is one that does, else parses the
+// envelope, applies the profile's delay and the optional WS-UsernameToken
+// check, then dispatches.
 func (c *Config) soapEndpoint(dispatch func(http.ResponseWriter, soapRequest)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if c.Redirect.To != "" && strings.HasPrefix(r.URL.Path, c.Redirect.Path) {
+			http.Redirect(w, r, c.Redirect.To, c.Redirect.Status)
+			return
+		}
 		req, err := parseSOAP(r.Body)
 		if err != nil {
 			writeFault(w, "WellFormed", err.Error())
@@ -167,6 +181,13 @@ func (c *Config) streamURI(cam Camera, s Stream) string {
 		u += "?profile=" + profileToken(cam, s)
 	}
 	return u
+}
+
+// mediaURI is the body of an answer with a URI.
+func mediaURI(response, uri string) string {
+	return fmt.Sprintf(`<trt:%[1]s><trt:MediaUri><tt:Uri>%[2]s</tt:Uri>`+
+		`<tt:InvalidAfterConnect>false</tt:InvalidAfterConnect><tt:InvalidAfterReboot>false</tt:InvalidAfterReboot>`+
+		`<tt:Timeout>PT60S</tt:Timeout></trt:MediaUri></trt:%[1]s>`, response, html.EscapeString(uri))
 }
 
 func lookupProfile(cfg *Config, token string) (Camera, Stream, bool) {

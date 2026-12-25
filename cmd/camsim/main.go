@@ -2,6 +2,7 @@
 //
 //	camsim --camera front:h264 --camera yard:h265:audio --camera gate:h264:motion --rtsp-port 8554 --onvif-port 8080
 //	camsim --profile quirky --user admin --pass secret
+//	camsim --user admin --pass secret --rtsp-login --rtsp-basic
 //
 // Each camera publishes main and sub RTSP streams through MediaMTX and is
 // discoverable through an ONVIF mock with device, media and PTZ services.
@@ -28,9 +29,12 @@ type cameraFlags []camsim.Camera
 
 func (c *cameraFlags) String() string { return fmt.Sprint(*c) }
 
-// Set parses "name[:codec][:audio][:motion]", e.g. "front", "yard:h265",
-// "door:h264:audio" (a camera with a microphone) or "gate:h264:motion" (a
-// still scene crossed by an object for 10 s every 30 s; ADR-0020).
+// Set parses "name[:codec][:option]...", e.g. "front", "yard:h265",
+// "door:h264:audio" (a camera with a microphone), "gate:h264:motion" (a
+// still scene crossed by an object for 10 s every 30 s; ADR-0020) or
+// "shed:h264:motion:longgop:snapshot" (a keyframe every 20 s, and a JPEG of
+// the current picture over ONVIF; ADR-0025). "nokey" sends no keyframe
+// after its first 30 s.
 func (c *cameraFlags) Set(v string) error {
 	parts := strings.Split(v, ":")
 	cam := camsim.Camera{Name: parts[0]}
@@ -46,8 +50,14 @@ func (c *cameraFlags) Set(v string) error {
 			cam.Audio = true
 		case "motion":
 			cam.Motion = 30 * time.Second
+		case "longgop":
+			cam.KeyframeEvery = 20 * time.Second
+		case "nokey":
+			cam.IntraRefresh = true
+		case "snapshot":
+			cam.Snapshot = true
 		default:
-			return fmt.Errorf("camera %q: unknown option %q (want audio or motion)", cam.Name, opt)
+			return fmt.Errorf("camera %q: unknown option %q (want audio, motion, longgop, nokey or snapshot)", cam.Name, opt)
 		}
 	}
 	*c = append(*c, cam)
@@ -62,7 +72,7 @@ func run(args []string, stdout, stderr *os.File) int {
 	fs := flag.NewFlagSet("camsim", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var cams cameraFlags
-	fs.Var(&cams, "camera", "camera as name[:h264|h265][:audio]; repeatable (default: front:h264, yard:h265)")
+	fs.Var(&cams, "camera", "camera as name[:h264|h265][:audio][:motion][:longgop|:nokey][:snapshot]; repeatable (default: front:h264, yard:h265)")
 	host := fs.String("host", "127.0.0.1", "advertised host")
 	rtspPort := fs.Int("rtsp-port", 8554, "RTSP port")
 	apiPort := fs.Int("api-port", 9997, "MediaMTX API port")
@@ -71,6 +81,8 @@ func run(args []string, stdout, stderr *os.File) int {
 	profile := fs.String("profile", "normal", "ONVIF behaviour: normal | quirky (no media XAddr in capabilities, query in stream URI, slow)")
 	user := fs.String("user", "", "ONVIF username; when set, WS-UsernameToken digest auth is required")
 	pass := fs.String("pass", "", "ONVIF password")
+	rtspLogin := fs.Bool("rtsp-login", false, "the RTSP streams want --user and --pass too")
+	rtspBasic := fs.Bool("rtsp-basic", false, "with --rtsp-login: the streams offer Basic alone, not Digest")
 	workDir := fs.String("workdir", "", "directory for generated config and logs (default: temp)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -91,7 +103,7 @@ func run(args []string, stdout, stderr *os.File) int {
 	sim, err := camsim.New(camsim.Config{
 		Host: *host, RTSPPort: *rtspPort, APIPort: *apiPort, ONVIFPort: *onvifPort,
 		Cameras: cams, WorkDir: *workDir,
-		Profile: camsim.Profile(*profile), Username: *user, Password: *pass,
+		Profile: camsim.Profile(*profile), Username: *user, Password: *pass, RTSPLogin: *rtspLogin, RTSPBasic: *rtspBasic,
 	}, camsim.WithLogger(log))
 	if err != nil {
 		fmt.Fprintln(stderr, err)

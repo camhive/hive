@@ -110,12 +110,12 @@ export function MoveDataSettings({ hive, state }: { hive: Hive; state: Fact[] })
 
 function MovePanel({ hive }: { hive: Hive }) {
   const { t } = useTranslation();
-  const { grant, access } = useGrant(hive);
+  const { grant, accessError } = useGrant(hive);
   const client = useHiveClient(hive, grant);
   const move = useMove(hive, client, true);
   const [dir, setDir] = useState("");
   const [copied, setCopied] = useState(false);
-  if (access.error) return <p role="alert" className="error text-sm">{errorMessage(t, access.error)}</p>;
+  if (accessError) return <p role="alert" className="error text-sm">{errorMessage(t, accessError)}</p>;
   if (move.error) return <p role="alert" className="error text-sm">{errorMessage(t, move.error)}</p>;
   if (!client || !move.data) return <p className="muted text-sm">…</p>;
   const m = move.data;

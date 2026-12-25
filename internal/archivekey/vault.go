@@ -38,6 +38,7 @@ type Vault struct {
 	log   *slog.Logger
 	guard guard
 	kdf   sync.Mutex // one passphrase check at a time: each takes 64 MiB
+	reads bool       // Unlock repairs nothing on the disk
 
 	mu   sync.RWMutex
 	keys []*age.X25519Identity // nil while locked
@@ -52,6 +53,10 @@ func WithClock(now func() time.Time) Option { return func(v *Vault) { v.now = no
 
 // WithLogger sets the logger; the default discards.
 func WithLogger(l *slog.Logger) Option { return func(v *Vault) { v.log = l } }
+
+// ReadOnly has Unlock leave the keyring's files as they are, also a damaged
+// public key: for a program that reads the archive of a Hive beside it.
+func ReadOnly() Option { return func(v *Vault) { v.reads = true } }
 
 // New opens the vault over the keyring directory dir. It starts locked
 // when encryption is on (the private keys are never on disk in clear) and
@@ -100,6 +105,18 @@ func (v *Vault) Recipient() age.Recipient {
 	return v.to
 }
 
+// MustSealTo is Recipient for what must never lie on the disk in clear
+// (archive.WithRecipient): nil only while encryption is off, and
+// ErrNoPublicKey while it is on but there is nothing to seal to.
+func (v *Vault) MustSealTo() (age.Recipient, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.to == nil && v.ring.enabled() {
+		return nil, ErrNoPublicKey
+	}
+	return v.to, nil
+}
+
 // Enable switches encryption on with a new key under pass and leaves the
 // archive unlocked. ErrOn when it is on already.
 func (v *Vault) Enable(pass string) error {
@@ -125,8 +142,10 @@ func (v *Vault) Unlock(pass string) error {
 	if err != nil {
 		return err
 	}
-	if err := v.ring.repairRecipient(keys); err != nil {
-		v.log.Error("writing the archive's public key", "err", err)
+	if !v.reads {
+		if err := v.ring.repairRecipient(keys); err != nil {
+			v.log.Error("writing the archive's public key", "err", err)
+		}
 	}
 	v.hold(keys)
 	return nil

@@ -6,7 +6,6 @@ import { useMe } from "@/lib/session";
 import { useHives } from "@/lib/hives";
 import { useGrant } from "@/lib/useGrant";
 import { useCameraHealth, useCameras, useHiveClient } from "@/lib/hiveApi";
-import { useSessionAlive } from "@/lib/eviction";
 import { apiSignalling, hiveSignalling, type PeerFactory } from "@/lib/live";
 import { streamFor } from "@/lib/reconnect";
 import { dayKey } from "@/lib/archive";
@@ -24,6 +23,7 @@ import { LocalSessionBanner, LocalSignIn } from "@/components/LocalLogin";
 import { LanAddressStep } from "@/components/LanAddress";
 import { ArchiveLockNotice } from "@/components/ArchiveEncryption";
 import { DiskHealthNotice } from "@/components/DiskHealth";
+import { DetectionPaused } from "@/components/PersonEvent";
 import { RecordingStoppedNotice } from "@/components/RecordingStopped";
 import { HiveOutages } from "@/components/Outages";
 import { presenceOf } from "@/lib/archiveAutolock";
@@ -45,11 +45,10 @@ export function HivePage({ peer, playerDeps }: { peer?: PeerFactory; playerDeps?
   const me = useMe();
   const hives = useHives();
   const hive = hives.data ? [...hives.data.hives, ...hives.data.shared].find((h) => h.id === id) : undefined;
-  const { grant, local, localSession, canSignInLocally, access } = useGrant(hive);
+  const { grant, local, localSession, canSignInLocally, pageError, evicted } = useGrant(hive);
   const client = useHiveClient(hive, grant);
   const cameras = useCameras(hive, client);
   const health = useCameraHealth(hive, client);
-  const { alive } = useSessionAlive(hive?.id, local ? undefined : grant?.session_id);
   const { decision, probing, reprobe } = useTransport(hive);
   const home = atHome(local, decision);
   useReportPresence(hive, client, presenceOf(local, decision, probing), grant?.role === "owner"); // #147: the archive may lock when the owner leaves
@@ -64,7 +63,6 @@ export function HivePage({ peer, playerDeps }: { peer?: PeerFactory; playerDeps?
   const owner = grant?.role === "owner";
   const offers = emergencyOffers({ grant, local, localSession, canSignInLocally }, !!hives.data?.hives.some((h) => h.id === hive.id), decision, hive);
   const quality = home ? "full" : grant?.quality; // the plan limits remote viewing only
-  const evicted = alive === false;
   // Owners also see switched-off cameras, so they can switch them back on.
   const all = groupSorted((cameras.data ?? []).filter((c) => owner || c.enabled));
   const openId = search.camera ?? (search.day ? all.find((c) => c.enabled)?.id : undefined);
@@ -94,9 +92,10 @@ export function HivePage({ peer, playerDeps }: { peer?: PeerFactory; playerDeps?
       <HiveOutages hiveId={hive.id} />
       {!open && <ArchiveLockNotice hive={hive} client={client} owner={owner} />}
       {!open && <DiskHealthNotice hive={hive} client={client} owner={owner} />}
+      {!open && owner && <DetectionPaused hive={hive} client={client} cameraId={all[0]?.id} owner />}
       {!hive.online && !local && <p role="alert" className="card muted">{t("live.hiveOffline")}</p>}
       {evicted && <p role="alert" className="card error" data-testid="evicted">{t("live.evicted")}</p>}
-      {access.isError && !evicted && <p role="alert" className="card error">{errorMessage(t, access.error)}</p>}
+      {pageError && !evicted && <p role="alert" className="card error">{errorMessage(t, pageError)}</p>}
       {cameras.isError && <p role="alert" className="card error">{cameras.error instanceof CamhiveError ? errorMessage(t, cameras.error) : t(localSession ? "localLogin.unreachable" : "errors.hive_unreachable")}</p>}
       {cameras.data && all.length === 0 && !owner && <p className="card muted">{t("live.noCameras")}</p>}
       {cameras.isPending && <p className="card muted" role="status" data-testid="cameras-loading">{t("cameras.loading")}</p>}

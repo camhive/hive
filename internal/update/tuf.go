@@ -1,10 +1,6 @@
 package update
 
 import (
-	"archive/tar"
-	"archive/zip"
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,9 +8,8 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
-	"slices"
+	"runtime"
 	"time"
 
 	"github.com/theupdateframework/go-tuf/v2/metadata"
@@ -121,7 +116,7 @@ func offerOf(tf *metadata.TargetFiles) (Offer, error) {
 }
 
 // Download fetches the bundle, checks its length and hashes against the
-// signed target, and unpacks the bundle files into dst.
+// signed target, and unpacks the bundle into dst (Versions.Add reads it).
 func (o Offer) Download(ctx context.Context, client *http.Client, dst string) error {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Minute}
@@ -145,93 +140,5 @@ func (o Offer) Download(ctx context.Context, client *http.Client, dst string) er
 	if err := o.file.VerifyLengthHashes(data); err != nil {
 		return fmt.Errorf("update: bundle does not match its signature: %w", err)
 	}
-	return unpack(data, dst)
-}
-
-// unpack writes the bundle files found anywhere in a tar.gz or zip archive
-// into dst, by base name only; it fails when one is missing.
-func unpack(data []byte, dst string) error {
-	if err := os.MkdirAll(dst, 0o750); err != nil {
-		return err
-	}
-	found := map[string]bool{}
-	keep := func(name string, r io.Reader) error {
-		base := path.Base(filepath.ToSlash(name))
-		if !slices.Contains(BundleFiles, base) || found[base] {
-			return nil
-		}
-		found[base] = true
-		return writeExecutable(filepath.Join(dst, base), r)
-	}
-	var err error
-	if bytes.HasPrefix(data, []byte("PK")) {
-		err = unzip(data, keep)
-	} else {
-		err = untar(data, keep)
-	}
-	if err != nil {
-		return err
-	}
-	for _, n := range BundleFiles {
-		if !found[n] {
-			return fmt.Errorf("update: bundle lacks %s", n)
-		}
-	}
-	return nil
-}
-
-func untar(data []byte, keep func(string, io.Reader) error) error {
-	gz, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	tr := tar.NewReader(gz)
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if h.Typeflag == tar.TypeReg {
-			if err := keep(h.Name, tr); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-func unzip(data []byte, keep func(string, io.Reader) error) error {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return err
-	}
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		err = keep(f.Name, rc)
-		_ = rc.Close()
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func writeExecutable(p string, r io.Reader) error {
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755) //nolint:gosec // bundle executables
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(f, io.LimitReader(r, 512<<20)); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
+	return unpack(data, runtime.GOOS, dst)
 }

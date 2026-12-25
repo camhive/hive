@@ -6,7 +6,7 @@ import de from "../src/i18n/de.json";
 
 describe("error codes", () => {
   it("maps every known API code to a translation in both languages", () => {
-    const codes = ["invalid_credentials", "locked", "plan_limit", "hive_offline", "promo_redeemed", "csrf"];
+    const codes = ["invalid_credentials", "locked", "plan_limit", "hive_offline", "promo_redeemed", "csrf", "camera_redirect", "session_limit"];
     for (const code of codes) {
       const key = errorKey(new CamhiveError(400, { code, message: "x" }));
       expect(key).toBe(`errors.${code}`);

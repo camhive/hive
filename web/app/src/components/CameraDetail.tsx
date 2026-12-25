@@ -7,7 +7,7 @@ import { transport } from "@/lib/transport";
 import { errorMessage } from "@/lib/errors";
 import { streamFor } from "@/lib/reconnect";
 import type { PeerFactory, Signalling } from "@/lib/live";
-import { activityRuns, coverage, dayKey, dayStart, exportCapMinutes, nextRecorded, recordedAt, snapshotName, timelineMarks, useCalendar, useEvents, useExports, useTimeline, type ExportJob, type StreamName } from "@/lib/archive";
+import { activityRuns, coverage, dayKey, dayStart, exportCapMinutes, nextRecorded, recordedAt, snapshotName, timelineMarks, useCalendar, useEvents, useExports, useTimeline, withPersons, type ExportJob, type StreamName } from "@/lib/archive";
 import { DayStrip } from "@/components/DayStrip";
 import { DeleteRecordings } from "@/components/DeleteRecordings";
 import { ArchivePlayer, DEFAULT_WINDOW_S, type PlayerDeps } from "@/lib/archivePlayer";
@@ -23,7 +23,11 @@ import { Field } from "@/components/Field";
 import { CameraEditForm, ReplaceButton, useCameraActions } from "@/components/CameraManage";
 import { useHiveCapability } from "@/lib/capabilities";
 import { encryptionKey, useArchiveEncryption } from "@/lib/archiveEncryption";
-import { ArchiveLockNotice } from "@/components/ArchiveEncryption";
+import { ArchiveLockNotice, focusLockNotice } from "@/components/ArchiveEncryption";
+import { DetectionPaused, type PersonPictures } from "@/components/PersonEvent";
+import { LoginInClear } from "@/components/LoginInClear";
+import { DetectionSourceLine } from "@/components/DetectionSource";
+import { fetchPicture, usePersonDetection } from "@/lib/persons";
 import { saveBlob } from "@/lib/download";
 
 export type CameraDetailProps = {
@@ -62,11 +66,16 @@ export function CameraDetail({ hive, grant, quality, client, camera, health, sig
   const events = useEvents(client, camera.id, day);
   const ranges = useMemo(() => coverage(timeline.data ?? [], dayStart(day)), [timeline.data, day]);
   const activity = useMemo(() => activityRuns(timeline.data ?? [], dayStart(day)), [timeline.data, day]);
-  const marks = useMemo(() => timelineMarks(events.data ?? []), [events.data]);
+  const persons = usePersonDetection(hive, grant.role === "owner");
+  const marks = useMemo(() => {
+    const all = timelineMarks(events.data ?? []);
+    return persons ? withPersons(all, events.data ?? []) : all;
+  }, [events.data, persons]);
   const [position, setPosition] = useState<Date | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deletions, setDeletions] = useState(0); // pictures go with the footage deleted here
   const [alerts, setAlerts] = useState(false);
   const cloud = useCloudReachable();
   const video = useRef<HTMLVideoElement>(null);
@@ -84,6 +93,17 @@ export function CameraDetail({ hive, grant, quality, client, camera, health, sig
   // A 423 can be newer than the state last read (a restart): ask again, and the notice with the unlock appears.
   const relock = () => void qc.invalidateQueries({ queryKey: encryptionKey(hive.id) });
   useEffect(() => { if (locked) setExporting(false); }, [locked]);
+  const pictures: PersonPictures | undefined = persons ? {
+    load: async (event, signal) => {
+      const answer = await fetchPicture(hive, grant.token, camera.id, event, signal);
+      if (answer.state === "locked") relock();
+      return answer;
+    },
+    token: grant.token,
+    epoch: deletions,
+    locked,
+    onUnlock: owner ? () => focusLockNotice(hive) : undefined,
+  } : undefined;
 
   useEffect(() => () => { player.current?.stop(); sound.current?.stop(); }, []);
   // Another camera or day: start from a clean player.
@@ -230,11 +250,14 @@ export function CameraDetail({ hive, grant, quality, client, camera, health, sig
       {actions.error && <p role="alert" className="error text-sm">{actions.error}</p>}
       {actions.mismatch && <ReplaceButton onReplace={actions.replace} />}
       {actions.editing && <div className="card"><CameraEditForm hive={hive} camera={camera} onSubmit={actions.patch} /></div>}
-      {alerts && owner && cloud && <div className="card"><CameraAlerts hiveId={hive.id} cameraId={camera.id} /></div>}
-      <CameraCareLine hive={hive} client={client} cameraId={camera.id} />
+      {alerts && owner && cloud && <div className="card"><CameraAlerts hive={hive} cameraId={camera.id} /></div>}
+      <CameraCareLine hive={hive} client={client} camera={camera} health={health} />
+      <LoginInClear health={health} owner={owner} />
+      <DetectionPaused hive={hive} client={client} cameraId={camera.id} owner={owner} />
+      <DetectionSourceLine hive={hive} client={client} cameraId={camera.id} owner={owner} />
 
       {live && (
-        <LiveTile hiveId={hive.id} camera={camera} health={health} stream={streamFor(quality, "detail")} signal={signal} iceServers={grant.ice_servers} paused={paused} peer={peer}>
+        <LiveTile hiveId={hive.id} camera={camera} health={health} stream={streamFor(quality, "detail")} signal={signal} iceServers={grant.ice_servers} paused={paused} peer={peer} owner={owner}>
           {operator && client && <PtzPad client={client} cameraId={camera.id} />}
         </LiveTile>
       )}
@@ -280,12 +303,12 @@ export function CameraDetail({ hive, grant, quality, client, camera, health, sig
         </span>
       </div>
       {/* After the actions: opened, the event list would push them far below the timeline. */}
-      <EventList marks={marks} onSeek={(at) => void seek(at)} />
+      <EventList marks={marks} onSeek={(at) => void seek(at)} pictures={pictures} />
 
       {deleting && owner && client && (
         <div className="card" role="region" aria-label={t("deletion.title")}>
           <DeleteRecordings client={client} cameras={[camera]} hiveName={hive.name ?? hive.id} preset={{ camera: camera.id, from: dayStart(day), to: nextDay(day) }}
-            onDone={() => { player.current?.stop(); sound.current?.stop(); playing.current = null; setPosition(null); }} />
+            onDone={() => { setDeletions((n) => n + 1); player.current?.stop(); sound.current?.stop(); playing.current = null; setPosition(null); }} />
         </div>
       )}
       {operator && client && (

@@ -784,8 +784,17 @@ export interface paths {
          * @description Online tokens live 15 minutes and need the hive connected to the cloud, because the hive
          *     must hold the current verification keys and receive revocations. Offline tokens (owners
          *     only) live 7 days for LAN use while the cloud is unreachable and are issued when the hive
-         *     already holds the current keys. Issuing beyond `sessions.concurrent` revokes the oldest
-         *     sessions of the same account on that hive; their ids are returned in `evicted`.
+         *     already holds the current keys.
+         *     A session belongs to a client (`client_id`): a call for a client that has one renews it,
+         *     and the new token carries the same `session_id`. Online sessions count against
+         *     `sessions.concurrent`, offline ones do not (#179). With every session of the account on
+         *     that hive taken, a new client revokes the least recently renewed one; its id is returned
+         *     in `evicted`. A `renewal` revokes nobody: it is refused with `session_limit` instead. A
+         *     client that needs a session is refused with `rate_limited` while too many of the hive's
+         *     were ended early in the last hour (10 of the account's, 30 of all recipients').
+         *     Limited per account and hive (2 a minute, burst 60, #189), and calls for an offline token
+         *     besides to one an hour, burst 5, which costs no online token: a refused call issues,
+         *     revokes and records nothing, and a call answered `hive_offline` does not count.
          *
          */
         post: operations["postHivesByIdAccess"];
@@ -1103,7 +1112,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         PlanTier: {
-            /** @example plus */
+            /** @example supporter */
             id: string;
             name: string;
             entitlements: components["schemas"]["Entitlements"];
@@ -1161,7 +1170,7 @@ export interface components {
         Error: {
             error: {
                 /** @enum {string} */
-                code: "bad_json" | "invalid" | "weak_password" | "invalid_credentials" | "locked" | "email_unverified" | "account_disabled" | "bad_code" | "unauthenticated" | "mfa_required" | "totp_state" | "csrf" | "not_found" | "rate_limited" | "bad_key" | "already_claimed" | "unknown_code" | "renewal_refused" | "hive_offline" | "owner_only" | "member_state" | "hive_state" | "plan_limit" | "bad_invitation" | "wrong_account" | "promo_invalid" | "promo_redeemed" | "hive_unreachable" | "hive_not_ready" | "hive_error" | "push_not_configured" | "push_endpoint" | "grant_end_past" | "grant_end_far" | "mute_too_long" | "internal";
+                code: "bad_json" | "invalid" | "weak_password" | "invalid_credentials" | "locked" | "email_unverified" | "account_disabled" | "bad_code" | "unauthenticated" | "mfa_required" | "totp_state" | "csrf" | "not_found" | "rate_limited" | "session_limit" | "bad_key" | "already_claimed" | "unknown_code" | "renewal_refused" | "hive_offline" | "owner_only" | "member_state" | "hive_state" | "plan_limit" | "bad_invitation" | "wrong_account" | "promo_invalid" | "promo_redeemed" | "hive_unreachable" | "hive_not_ready" | "hive_error" | "push_not_configured" | "push_endpoint" | "grant_end_past" | "grant_end_far" | "mute_too_long" | "internal";
                 message: string;
             };
         };
@@ -1261,12 +1270,13 @@ export interface components {
                 /** Format: date-time */
                 since: string;
                 /** @enum {string} */
-                reason: "disk_not_mounted" | "archive_missing" | "archive_changed" | "archive_unwritable" | "database" | "engine_stalled" | "unknown";
+                reason: "disk_not_mounted" | "archive_missing" | "archive_changed" | "archive_unwritable" | "database" | "engine_down" | "engine_stalled" | "unknown";
             };
         };
         AccessGrant: {
             /** @description PASETO v4.public; send to the hive as Bearer */
             token: string;
+            /** @description stays the same when the client renews */
             session_id: string;
             /** Format: date-time */
             expires_at: string;
@@ -1275,6 +1285,7 @@ export interface components {
             role: "viewer" | "operator" | "owner";
             /** @description camera ids, or a single * for all */
             cameras: string[];
+            /** @description sessions of other clients of the account revoked to make room */
             evicted?: string[];
             /**
              * @description remote.quality of the owner's plan, carried in the token
@@ -1332,7 +1343,7 @@ export interface components {
              * @example Europe/Berlin
              */
             time_zone: string;
-            /** @description Channels and cadence per kind. Recoveries (back online, recording again, storage fine again) follow their outage's row on the channels it went out on; disk.failed (hives before 0.1.11) follows recording.stopped; camera.recovered camera.degraded; digests and the cap notice motion */
+            /** @description Channels and cadence per kind. Recoveries (back online, recording again, storage fine again) follow their outage's row on the channels it went out on; disk.failed (hives before 0.1.11) follows recording.stopped; camera.recovered camera.degraded; a detected person (object.person), digests and the cap notice motion */
             kinds: {
                 "hive.offline": components["schemas"]["NotifyKind"];
                 "camera.offline": components["schemas"]["NotifyKind"];
@@ -1343,7 +1354,7 @@ export interface components {
                 motion: components["schemas"]["NotifyKind"];
             };
             /**
-             * @description When motion goes out (#157): each episode, one digest per hive and local hour or day with motion, or none (the episodes stay on the hive's timeline and in the counts). Outages and warnings are always immediate
+             * @description When motion goes out (#157): each episode, one digest per hive and local hour or day with motion (it counts the episodes with a person apart), or none (the episodes stay on the hive's timeline and in the counts). Outages and warnings are always immediate
              * @enum {string}
              */
             motion_mode: "immediate" | "hourly" | "daily" | "quiet";
@@ -1368,6 +1379,8 @@ export interface components {
                 camera_id: string;
                 motion: boolean;
                 cooldown_minutes: number;
+                /** @description Which motion of the camera notifies (#226): false every motion, whose notification becomes the person's when the hive finds one; true only an episode with a person, and one that the hive did not check for persons (detection paused, off or without an answer, or a hive without analytics.objects), whose notification says so. GET always has it; a PUT without it keeps the stored value */
+                persons_only?: boolean;
             }[];
             /** @description Channels the account's plan includes and this cloud can deliver */
             readonly channels?: ("email" | "push")[];
@@ -1432,7 +1445,7 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             last_used_at?: string;
-            /** @description false for devices above notify.devices after a downgrade; they are kept and receive again after an upgrade */
+            /** @description false for devices above notify.devices (a supporter whose term ended); they are kept and receive again when the limit allows it */
             active: boolean;
         };
     };
@@ -2683,8 +2696,15 @@ export interface operations {
                 "application/json": {
                     /** @default false */
                     offline?: boolean;
-                    /** @description free-form client label */
+                    /** @description label for people, free text */
                     client?: string;
+                    /** @description random id the client keeps, one per browser profile; callers of an account that send none are one client */
+                    client_id?: string;
+                    /**
+                     * @description a timer asks, not a person: takes no other client's session
+                     * @default false
+                     */
+                    renewal?: boolean;
                 };
             };
         };
@@ -2701,6 +2721,17 @@ export interface operations {
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+            /** @description `rate_limited`, or `session_limit` for a `renewal` when other clients hold every session; `Retry-After` says when to try again */
+            429: {
+                headers: {
+                    /** @description seconds */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     deleteHivesById: {

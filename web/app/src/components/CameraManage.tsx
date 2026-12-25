@@ -5,6 +5,7 @@ import { CamhiveError, unwrapHive, type CameraHealth, type HiveCamera, type Hive
 import { errorMessage } from "@/lib/errors";
 import { Field } from "@/components/Field";
 import { CareBadge } from "@/components/CameraCare";
+import { CameraOffline } from "@/components/CameraOffline";
 import { useHiveCapability, type HiveInfo } from "@/lib/capabilities";
 import { refusedOptional, subStreamChange, subStreamOf } from "@/lib/streams";
 import { MAX_RETENTION_DAYS, retentionChange, retentionOf, type Retention } from "@/lib/retention";
@@ -87,6 +88,7 @@ export function CameraRow({ hive, camera, online, health, client, editable, onOp
           )}
         </div>
       </div>
+      <CameraOffline camera={camera} health={health} owner={editable} className="mt-2 text-sm space-y-0.5" />
       {error && <p role="alert" className="error text-sm mt-2">{error}</p>}
       {mismatch && <ReplaceButton onReplace={replace} />}
       {editing && <CameraEditForm hive={hive} camera={camera} onSubmit={patch} />}

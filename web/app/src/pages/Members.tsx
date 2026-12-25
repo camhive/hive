@@ -42,7 +42,7 @@ export function Members() {
         <p className="muted text-sm mb-3">{t("members.inviteHelp")}</p>
         <Field label={t("auth.email")} name="invite-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
         {error && <p role="alert" className="error mb-3">{error}</p>}
-        {limit && <PlanLimitBox entitlement="members.max" titleKey="members.limitTitle" helpKey="members.limitHelp" />}
+        {limit && <PlanLimitBox entitlement="shares.max" titleKey="members.limitTitle" helpKey="members.limitHelp" />}
         {link && <p role="status" className="muted text-sm mb-3 break-all">{t("members.invited")} <code>{link}</code></p>}
         <button className="btn">{t("members.send")}</button>
       </form>

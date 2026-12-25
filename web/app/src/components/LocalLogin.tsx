@@ -72,7 +72,7 @@ export function LocalLoginSettings({ hive, state, enabled }: { hive: Hive; state
 function LocalLoginForm({ hive }: { hive: Hive }) {
   const { t, i18n } = useTranslation();
   const qc = useQueryClient();
-  const { grant, access } = useGrant(hive);
+  const { grant, accessError } = useGrant(hive);
   const client = useHiveClient(hive, grant);
   const status = useLocalLoginStatus(hive, client);
   const [username, setUsername] = useState("");
@@ -93,7 +93,7 @@ function LocalLoginForm({ hive }: { hive: Hive }) {
     void run(async () => unwrapHive(await client!.PUT("/v0/local-login", { body: { username, password } })));
   };
   const turnOff = () => void run(async () => unwrapHive(await client!.DELETE("/v0/local-login")));
-  if (access.error) return <p role="alert" className="error text-sm">{errorMessage(t, access.error)}</p>;
+  if (accessError) return <p role="alert" className="error text-sm">{errorMessage(t, accessError)}</p>;
   if (!client || !status.data) return <p className="muted text-sm">…</p>;
   const s = status.data;
   return (

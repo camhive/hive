@@ -92,3 +92,39 @@ func TestOwnerChangesTheAddressAndAMismatchNeedsConfirmation(t *testing.T) {
 		t.Fatalf("bad host: %d", r.Status)
 	}
 }
+
+// ADR-0017, decision 10: a new address or a login that the owner enters, also
+// the same one, lets the camera be asked anew how it takes the login; nothing
+// else in the camera's settings does.
+func TestOnlyANewAddressOrLoginForgetsDigest(t *testing.T) {
+	login := map[string]any{"credentials": map[string]string{"username": "admin", "password": "pw"}}
+	for name, tc := range map[string]struct {
+		patch map[string]any
+		keeps bool
+	}{
+		"another name":     {map[string]any{"name": "Gate", "enabled": false}, true},
+		"the same address": {map[string]any{"host": "192.168.1.10"}, true},
+		"a sub stream":     {map[string]any{"sub_stream": "rtsp://192.168.1.10/sub"}, true},
+		"a new address":    {map[string]any{"host": "192.168.1.23"}, false},
+		"the same login":   {login, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, c := newLocatorAPI(t, &locatorFake{})
+			cams, path := f.st.Cameras(), "/v0/cameras/"+string(c.ID)
+			owner := f.token(t, auth.RoleOwner, "*")
+			if r := f.do(t, "PATCH", path, owner, login); r.Status != 200 {
+				t.Fatalf("login: %d %v", r.Status, r.Body)
+			}
+			before, _ := cams.Get(context.Background(), c.ID)
+			if err := cams.RememberDigest(context.Background(), c.ID, before.LoginEpoch); err != nil {
+				t.Fatal(err)
+			}
+			if r := f.do(t, "PATCH", path, owner, tc.patch); r.Status != 200 {
+				t.Fatalf("patch: %d %v", r.Status, r.Body)
+			}
+			if got, err := cams.Get(context.Background(), c.ID); err != nil || got.DigestLogin != tc.keeps {
+				t.Fatalf("Digest remembered %v, %v; want %v", got.DigestLogin, err, tc.keeps)
+			}
+		})
+	}
+}

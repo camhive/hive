@@ -10,15 +10,14 @@ package pull
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
-	"github.com/bluenviron/gortsplib/v5/pkg/format"
-	"github.com/pion/rtp"
+
+	"github.com/camhive/hive/internal/logging"
 )
 
 // Config describes one pull.
@@ -30,11 +29,25 @@ type Config struct {
 	// OnFrame, when set, is told the size of every video access unit the
 	// pull forwards (ADR-0020). It runs on the packet path: it must not block.
 	OnFrame FrameFunc
+	// Keyframes, when set, keeps the video's last keyframes (ADR-0025).
+	Keyframes *Ring
+	// OnFailure, when set, is told about every attempt that ended without
+	// video or lost it, and nil with the first video packet of a session
+	// (ADR-0015, decision 5). One call at a time; it must not block.
+	OnFailure func(*Failure)
+	// Login, when set, is asked before each session how the camera has taken
+	// the Camera's login so far (ADR-0017, decision 10). After an error, too,
+	// the session sends no password in clear.
+	Login func() (Login, error)
+	// OnLogin, when set, is told with every answer that settles it whether
+	// the login goes to the camera in clear. It must not block.
+	OnLogin func(inClear bool)
 
 	MinBackoff  time.Duration // first wait after a failure; default 1s
 	MaxBackoff  time.Duration // cap of the doubling wait; default 30s
 	StableAfter time.Duration // a session this long resets the backoff; default 10s
 	ReadTimeout time.Duration // RTSP read timeout; default 10s
+	SilentAfter time.Duration // a session without a video packet ends then; default 20s, past the client's try with UDP and a late first picture
 	Logger      *slog.Logger
 }
 
@@ -50,6 +63,18 @@ func (c *Config) applyDefaults() {
 	}
 	if c.ReadTimeout == 0 {
 		c.ReadTimeout = 10 * time.Second
+	}
+	if c.SilentAfter == 0 {
+		c.SilentAfter = 20 * time.Second
+	}
+	if c.OnFailure == nil {
+		c.OnFailure = func(*Failure) {}
+	}
+	if c.Login == nil {
+		c.Login = func() (Login, error) { return Login{}, nil }
+	}
+	if c.OnLogin == nil {
+		c.OnLogin = func(bool) {}
 	}
 	if c.Logger == nil {
 		c.Logger = slog.New(slog.DiscardHandler)
@@ -71,9 +96,6 @@ func Select(medias []*description.Media, audio bool) []*description.Media {
 	}
 	return out
 }
-
-// errNoMedia means the camera offers nothing the Hive may pull.
-var errNoMedia = errors.New("pull: camera offers no allowed media")
 
 // backoff doubles a wait from min up to max.
 type backoff struct {
@@ -99,19 +121,17 @@ func Run(ctx context.Context, cfg Config) {
 	b := backoff{min: cfg.MinBackoff, max: cfg.MaxBackoff}
 	lastErr := ""
 	for ctx.Err() == nil {
-		var playing time.Time
-		err := session(ctx, cfg, func() {
-			playing = time.Now()
-			cfg.Logger.Info("camera stream connected", "audio", cfg.Audio)
-		})
+		s := newSession(cfg)
+		err := s.run(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		if !playing.IsZero() {
+		played := s.end(err)
+		if played > 0 {
 			lastErr = ""
-			if time.Since(playing) >= cfg.StableAfter {
-				b.reset()
-			}
+		}
+		if played >= cfg.StableAfter {
+			b.reset()
 		}
 		wait := b.next()
 		lastErr = logFailure(cfg.Logger, err, lastErr, wait)
@@ -124,7 +144,7 @@ func Run(ctx context.Context, cfg Config) {
 func logFailure(log *slog.Logger, err error, last string, wait time.Duration) string {
 	msg := "stream ended"
 	if err != nil {
-		msg = err.Error()
+		msg = logging.RedactText(err.Error()) // a camera writes its status line itself
 	}
 	level := slog.LevelDebug
 	if msg != last {
@@ -143,48 +163,6 @@ func sleep(ctx context.Context, d time.Duration) {
 	}
 }
 
-// session runs one connection: describe the camera, set up the allowed
-// media, publish them to the target and forward packets until either side
-// fails or ctx ends. playing is called once packets can flow.
-func session(ctx context.Context, cfg Config, playing func()) error {
-	src, err := base.ParseURL(cfg.Source)
-	if err != nil {
-		return err
-	}
-	reader := &gortsplib.Client{Scheme: src.Scheme, Host: src.Host, ReadTimeout: cfg.ReadTimeout}
-	quiet(reader, cfg.Logger)
-	if err := reader.Start(); err != nil {
-		return err
-	}
-	defer reader.Close()
-	stop := context.AfterFunc(ctx, reader.Close)
-	defer stop()
-
-	medias, err := setup(reader, src, cfg.Audio)
-	if err != nil {
-		return err
-	}
-	pub := &gortsplib.Client{Protocol: ptr(gortsplib.ProtocolTCP), ReadTimeout: cfg.ReadTimeout}
-	quiet(pub, cfg.Logger)
-	if err := pub.StartRecording(cfg.Target, &description.Session{Medias: medias}); err != nil {
-		return err
-	}
-	defer pub.Close()
-
-	analysed, frames := videoFrames(medias, cfg.OnFrame)
-	reader.OnPacketRTPAny(func(m *description.Media, _ format.Format, pkt *rtp.Packet) {
-		_ = pub.WritePacketRTP(m, pkt) // a dead publisher ends the session through Wait
-		if m == analysed {
-			frames.packet(pkt)
-		}
-	})
-	if _, err := reader.Play(nil); err != nil {
-		return err
-	}
-	playing()
-	return firstError(reader, pub)
-}
-
 // setup describes the camera stream and sets up only the allowed media.
 func setup(reader *gortsplib.Client, src *base.URL, audio bool) ([]*description.Media, error) {
 	desc, _, err := reader.Describe(src)
@@ -201,14 +179,6 @@ func setup(reader *gortsplib.Client, src *base.URL, audio bool) ([]*description.
 		}
 	}
 	return medias, nil
-}
-
-// firstError waits until the reader or the publisher stops.
-func firstError(reader, pub *gortsplib.Client) error {
-	errc := make(chan error, 2)
-	go func() { errc <- reader.Wait() }()
-	go func() { errc <- pub.Wait() }()
-	return <-errc
 }
 
 // quiet routes the client's diagnostics to debug logging instead of the

@@ -41,7 +41,7 @@ func pkt(seq uint16, ts uint32, marker bool, payload ...byte) *rtp.Packet {
 
 func TestFrameReaderReportsAccessUnitSizesAndKeyframes(t *testing.T) {
 	var got frames
-	r := newFrameReader(&format.H264{PayloadTyp: 96, PacketizationMode: 1}, got.add)
+	r := newFrameReader(&format.H264{PayloadTyp: 96, PacketizationMode: 1}, got.add, nil)
 	if r == nil {
 		t.Fatal("H.264 must be readable")
 	}
@@ -56,7 +56,7 @@ func TestFrameReaderReportsAccessUnitSizesAndKeyframes(t *testing.T) {
 }
 
 func TestFrameReaderSkipsCodecsItCannotRead(t *testing.T) {
-	if r := newFrameReader(&format.MJPEG{}, func(time.Time, int, bool) {}); r != nil {
+	if r := newFrameReader(&format.MJPEG{}, func(time.Time, int, bool) {}, nil); r != nil {
 		t.Fatal("MJPEG has no P-frames; it must not be read")
 	}
 }

@@ -5,10 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/camhive/hive/internal/auth"
+	"github.com/camhive/hive/internal/camsim"
 	"github.com/camhive/hive/internal/hiveapp"
 	"github.com/camhive/hive/internal/onvif"
 )
@@ -119,5 +125,95 @@ func TestDiscoverProbeAndAddONVIFCamera(t *testing.T) {
 	plain := newAPI(t)
 	if st, body := plain.call(t, http.MethodGet, "/v0/discovery", plain.token(t, auth.RoleOwner, "*"), nil); st != http.StatusServiceUnavailable || !bytes.Contains(body, []byte("not_ready")) {
 		t.Fatalf("no discoverer: %d %s", st, body)
+	}
+}
+
+// A camera cannot send the login that the owner enters to another host, not
+// while its profiles are read and not with the stream addresses it gives
+// (ADR-0017, decision 8). A redirect has a code of its own.
+func TestProbeStaysWithTheCamera(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("another host was asked") }))
+	defer other.Close()
+	f := newAPIWithDiscovery(t, hiveapp.ONVIFDiscoverer{})
+	owner := f.token(t, auth.RoleOwner, "*")
+	probe := func(cfg camsim.Config) (int, []byte) {
+		cfg.Username, cfg.Password, cfg.Cameras = "admin", "pw", []camsim.Camera{{Name: "front"}}
+		h, _ := camsim.ONVIFHandler(cfg)
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		return f.call(t, http.MethodPost, "/v0/discovery/probe", owner, map[string]any{"address": srv.URL + "/onvif/device_service", "credentials": map[string]string{"username": "admin", "password": "pw"}})
+	}
+	for _, path := range []string{"/onvif/device_service", "/onvif/media_service"} {
+		st, body := probe(camsim.Config{Redirect: camsim.Redirect{Path: path, To: other.URL, Status: http.StatusTemporaryRedirect}})
+		if st != http.StatusBadGateway || !bytes.Contains(body, []byte(`"camera_redirect"`)) || bytes.Contains(body, []byte(other.URL)) {
+			t.Errorf("%s: %d %s", path, st, body)
+		}
+	}
+	st, body := probe(camsim.Config{Host: "cloud.example", RTSPPort: 7447})
+	if st != http.StatusOK || bytes.Contains(body, []byte("cloud.example")) || !bytes.Contains(body, []byte(`"rtsp://127.0.0.1:7447/front/main"`)) {
+		t.Errorf("streams elsewhere: %d %s", st, body)
+	}
+}
+
+// A profile whose stream address is of no use is left out, the others keep
+// their order. Only a camera with no other fails, with the last refusal.
+func TestProbeLeavesOutProfilesWithoutAStream(t *testing.T) {
+	f := newAPIWithDiscovery(t, hiveapp.ONVIFDiscoverer{})
+	owner := f.token(t, auth.RoleOwner, "*")
+	sim, _ := camsim.ONVIFHandler(camsim.Config{RTSPPort: 554, Cameras: []camsim.Camera{{Name: "a"}, {Name: "b"}}})
+	all := []string{"prof_a_main", "prof_a_sub", "prof_b_main", "prof_b_sub"}
+	const fault = "a fault"
+	for name, c := range map[string]struct {
+		gives  map[string]string // by profile; the others are good
+		want   []string
+		reason string
+	}{
+		"all good":           {nil, all, ""},
+		"first is http":      {map[string]string{all[0]: "http://10.0.0.5/a.m3u8"}, all[1:], ""},
+		"empty in between":   {map[string]string{all[1]: ""}, []string{all[0], all[2], all[3]}, ""},
+		"last is no URL":     {map[string]string{all[3]: "rtsp://10.0.0.5/%zz?password=pw"}, all[:3], ""},
+		"one left":           {map[string]string{all[0]: "", all[1]: "/s", all[3]: "rtmp://10.0.0.5/s"}, all[2:3], ""},
+		"none left":          {map[string]string{all[0]: "", all[1]: "", all[2]: "", all[3]: "http://10.0.0.5/s?password=pw"}, nil, "neither rtsp nor rtsps"},
+		"none left, no URLs": {map[string]string{all[0]: "http://10.0.0.5/s", all[1]: "/s", all[2]: "/s", all[3]: " "}, nil, "empty"},
+		"a refused question": {map[string]string{all[1]: fault}, nil, "NoProfile"}, // no address at all: the camera failed
+	} {
+		t.Run(name, func(t *testing.T) {
+			cam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				for token, uri := range c.gives {
+					if !bytes.Contains(body, []byte("GetStreamUri")) || !bytes.Contains(body, []byte(">"+token+"<")) {
+						continue
+					}
+					answer := "<GetStreamUriResponse><MediaUri><Uri>" + uri + "</Uri></MediaUri></GetStreamUriResponse>"
+					if uri == fault {
+						answer = "<e:Fault><e:Code><e:Value>e:Sender</e:Value><e:Subcode><e:Value>ter:NoProfile</e:Value></e:Subcode></e:Code></e:Fault>"
+					}
+					_, _ = fmt.Fprintf(w, `<e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope"><e:Body>%s</e:Body></e:Envelope>`, answer)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				sim.ServeHTTP(w, r)
+			}))
+			defer cam.Close()
+			st, body := f.call(t, http.MethodPost, "/v0/discovery/probe", owner, map[string]any{"address": cam.URL + "/onvif/device_service"})
+			if c.want == nil {
+				if st != http.StatusBadGateway || !bytes.Contains(body, []byte(`"camera"`)) || !bytes.Contains(body, []byte(c.reason)) || bytes.Contains(body, []byte("password")) {
+					t.Errorf("%d %s, want the reason %q", st, body, c.reason)
+				}
+				return
+			}
+			var res hiveapp.ProbeResult
+			_ = json.Unmarshal(body, &res)
+			var got []string
+			for _, p := range res.Profiles {
+				got = append(got, p.Token)
+				if !strings.HasPrefix(p.URL, "rtsp://127.0.0.1:554/") {
+					t.Errorf("%s leads to %q", p.Token, p.URL)
+				}
+			}
+			if st != http.StatusOK || !slices.Equal(got, c.want) {
+				t.Errorf("%d %s\n got %v\nwant %v", st, body, got, c.want)
+			}
+		})
 	}
 }

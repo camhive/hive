@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -118,8 +119,13 @@ func assemble(log *slog.Logger, paths hiveconfig.Paths, dir, bundleDir string, b
 	if !release {
 		own, _ = update.ParseVersion("0.0.0-dev") // a local build: run it, never update it
 	}
-	if err := versions.Seed(own, bundleDir); err != nil {
-		return nil, fmt.Errorf("seed %s from %s: %w", own, bundleDir, err)
+	report := func(kind string, data map[string]any) {
+		if err := journal.Append(dir, kind, data); err != nil {
+			log.Error("update journal", "err", err)
+		}
+	}
+	if err := seed(log, report, versions, own, bundleDir); err != nil {
+		return nil, err
 	}
 	if err := journal.Announce(dir, own.String()); err != nil {
 		return nil, err
@@ -134,15 +140,32 @@ func assemble(log *slog.Logger, paths hiveconfig.Paths, dir, bundleDir string, b
 	sc := update.SupervisorConfig{
 		Versions: versions, Runner: update.ExecRunner{Env: []string{update.LaunchedEnv + "=" + verdict}}, Health: update.HTTPHealth("http://"+cfg.ListenAddr, nil),
 		Hive: hiveID(paths), Updater: own, Policy: pol.current, Logger: log,
-		Report: func(kind string, data map[string]any) {
-			if err := journal.Append(dir, kind, data); err != nil {
-				log.Error("update journal", "err", err)
-			}
-		},
+		Report: report,
 	}
 	sc.NotBefore = builtAt(build.Date)
 	logUpdates(log, cfg, verdict)
 	return update.NewSupervisor(sc), nil
+}
+
+// seed installs the bundle next to this executable. When that fails (a
+// file missing or not what bundle.json says) the version stored before
+// runs on, if it is whole: a damaged package must not stop the recording.
+// The owner learns of the damage as of a stored version's, at every start
+// until a whole package is installed.
+func seed(log *slog.Logger, report func(string, map[string]any), versions *update.Versions, own update.Version, bundleDir string) error {
+	err := versions.Seed(own, bundleDir)
+	if err == nil {
+		return nil
+	}
+	cur, cerr := versions.Current()
+	if cerr != nil || versions.Verify(cur) != nil {
+		return fmt.Errorf("seed %s from %s: %w", own, bundleDir, err)
+	}
+	log.Error("the installed package was not taken over; install it again", "package", own, "dir", bundleDir, "running", cur, "err", err)
+	if errors.Is(err, update.ErrBundle) {
+		report("update.integrity_failed", map[string]any{"version": own.String()})
+	}
+	return nil
 }
 
 // builtAt is the build date, or zero when the build has none.

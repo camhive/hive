@@ -18,7 +18,7 @@ type DiscoverOptions struct {
 
 // Discovered is one camera that answered a probe.
 type Discovered struct {
-	XAddr    string // device service address (first XAddr)
+	XAddr    string // device service address, on the host that answered
 	Endpoint string // EndpointReference address, a stable id such as urn:uuid:…
 	Name     string // from scope onvif://www.onvif.org/name/<name>, if present
 	Scopes   []string
@@ -68,11 +68,11 @@ func collectMatches(conn *net.UDPConn, deadline time.Time, msgID string) []Disco
 	var found []Discovered
 	buf := make([]byte, 64<<10)
 	for {
-		n, _, err := conn.ReadFromUDP(buf)
+		n, from, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			return found // deadline or closed
 		}
-		for _, d := range parseProbeMatches(buf[:n], msgID) {
+		for _, d := range parseProbeMatches(buf[:n], msgID, from.IP.String()) {
 			if d.XAddr == "" || seen[d.XAddr] {
 				continue
 			}
@@ -82,9 +82,10 @@ func collectMatches(conn *net.UDPConn, deadline time.Time, msgID string) []Disco
 	}
 }
 
-// parseProbeMatches extracts devices from a ProbeMatches envelope that relates
-// to our message id (other probes on the network are ignored).
-func parseProbeMatches(raw []byte, msgID string) []Discovered {
+// parseProbeMatches extracts devices from a ProbeMatches envelope that came
+// from host and relates to our message id (other probes on the network are
+// ignored).
+func parseProbeMatches(raw []byte, msgID, host string) []Discovered {
 	var env struct {
 		RelatesTo string `xml:"Header>RelatesTo"`
 		Matches   []struct {
@@ -98,11 +99,7 @@ func parseProbeMatches(raw []byte, msgID string) []Discovered {
 	}
 	var out []Discovered
 	for _, m := range env.Matches {
-		xaddrs := strings.Fields(m.XAddrs)
-		d := Discovered{Endpoint: strings.TrimSpace(m.Endpoint), Scopes: strings.Fields(m.Scopes)}
-		if len(xaddrs) > 0 {
-			d.XAddr = xaddrs[0]
-		}
+		d := Discovered{XAddr: deviceAt(host, strings.Fields(m.XAddrs)), Endpoint: strings.TrimSpace(m.Endpoint), Scopes: strings.Fields(m.Scopes)}
 		for _, s := range d.Scopes {
 			if name, ok := strings.CutPrefix(s, "onvif://www.onvif.org/name/"); ok {
 				d.Name = name

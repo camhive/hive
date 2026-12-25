@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/camhive/hive/internal/capability"
 	"github.com/camhive/hive/internal/domain/camera"
 	"github.com/camhive/hive/internal/protocol"
 	"github.com/camhive/hive/internal/store"
@@ -42,7 +41,7 @@ type Heartbeat struct {
 	Disk       DiskSum  `json:"disk"`
 	LAN        *LANInfo `json:"lan,omitempty"`
 	License    string   `json:"license,omitempty"` // valid | grace | expired | none
-	// Capabilities is what this build can do (ADR-0022).
+	// Capabilities is what this hive can do now (ADR-0022).
 	Capabilities []string  `json:"capabilities"`
 	At           time.Time `json:"at"`
 }
@@ -64,7 +63,7 @@ type DiskSum struct {
 func (a *Agent) Heartbeat() Heartbeat {
 	now := a.d.Now()
 	hb := Heartbeat{Version: a.d.Version, BinaryHash: a.binHash, Protocol: a.d.Protocol, UptimeS: int64(now.Sub(a.started).Seconds()), At: now.UTC(),
-		Capabilities: capability.Names()}
+		Capabilities: a.d.Capabilities()}
 	if h := a.healthSource(); h != nil {
 		for _, c := range h.All() {
 			hb.Cameras.Total++
@@ -155,14 +154,39 @@ func (a *Agent) EmitEpisode(endKind string) func(e store.Event, reason string) {
 }
 
 // PromptStart sends a lasting Event on the prompt lane when it begins (the
-// start of motion); its end is not sent. While someone is at home it is
-// marked quiet: the cloud keeps it for digests and counts but pushes
-// nothing (#157). Use it as an Observe callback.
-func (a *Agent) PromptStart(e store.Event) {
+// start of motion); its end is not sent. watched says that persons are looked
+// for in the episode: without the mark the cloud notifies of it although the
+// owner wants to hear of persons only. A promise that cannot be kept is taken
+// back by sending the start again without it (ADR-0021 amendment 2026-12-24).
+func (a *Agent) PromptStart(e store.Event, watched bool) {
 	if !e.End.IsZero() {
 		return
 	}
 	m := a.eventData(e)
+	if watched {
+		m["watched"] = true
+	}
+	a.promptAtHome(e, m)
+}
+
+// personData is all that leaves the house of what the detector found, beside
+// the Camera and when: no box, no score and no picture (ADR-0025 decision 4).
+type personData struct {
+	Class     string    `json:"class"`
+	Episode   int64     `json:"episode"`    // the motion Event
+	EpisodeAt time.Time `json:"episode_at"` // its start; with its id the key of the one notification of both
+}
+
+// PromptPerson sends the start of an Object event for a person, found in the
+// episode of motion, on the prompt lane. The Event's own data is not sent.
+func (a *Agent) PromptPerson(e, motion store.Event) {
+	e.Data, _ = json.Marshal(personData{Class: "person", Episode: motion.ID, EpisodeAt: motion.At.UTC()})
+	a.promptAtHome(e, a.eventData(e))
+}
+
+// promptAtHome sends e with the data m. While someone is at home it is marked
+// quiet: the cloud keeps it for digests and counts but pushes nothing (#157).
+func (a *Agent) promptAtHome(e store.Event, m map[string]any) {
 	if a.d.AtHome != nil && a.d.AtHome() {
 		m["quiet"] = true
 	}

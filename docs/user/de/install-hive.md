@@ -11,6 +11,9 @@ spricht erst mit der Cloud, wenn Sie ihn in der App angemeldet haben.
 - Linux (x86-64 oder ARM64, systemd) oder Windows 10/11 (x86-64). Windows auf
   ARM wird nicht unterstützt: Für die Video-Engine gibt es dafür keinen Build.
   Ein Raspberry Pi 4 oder 5 mit 64-Bit-Debian eignet sich gut für zu Hause.
+- Die [Personenerkennung](person-detection.md) braucht Linux und Hive v0.1.13
+  oder neuer; ein Hive unter Windows hat sie noch nicht. Welche Linux-Versionen
+  sie braucht, steht [auf ihrer Seite](person-detection.md#welches-linux).
 - Eine Festplatte für Aufnahmen. Rechnen Sie grob mit 1 GB pro Kamera und
   Stunde bei 1080p H.264; eine 1-TB-Festplatte fasst etwa einen Monat einer
   Kamera oder eine Woche von vier.
@@ -29,7 +32,10 @@ Das Paket installiert den Hive und seine Video-Engine in `/usr/lib/camhive`
 (`hive`, `mediamtx`), verlinkt `/usr/bin/hive` dorthin, richtet den Dienst
 `camhive-hive` ein und startet ihn. Die Daten liegen in `/var/lib/camhive`, die
 Konfiguration in `/etc/camhive/hive.yaml`. Die Lizenzen liegen in
-`/usr/share/doc/camhive-hive`.
+`/usr/share/doc/camhive-hive`. Das Paket legt außerdem den Systembenutzer
+`camhive-detect` an, mit dem sich niemand anmelden kann. Unter diesem Benutzer
+läuft die [Personenerkennung](person-detection.md), damit sie Ihre Aufnahmen und
+Einstellungen nicht lesen kann.
 
 Dann den Hive anmelden:
 
@@ -39,12 +45,23 @@ sudo hive claim --api https://api.camhive.app
 
 ## Linux aus dem Archiv (jede Distribution, Raspberry Pi)
 
-Laden Sie `hive_<version>_linux_<arch>.tar.gz` herunter und entpacken Sie es.
-Es enthält `hive` und die Video-Engine `mediamtx`; lassen Sie beide im selben
-Verzeichnis, der Hive sucht die Engine neben sich. Zum Beispiel:
+Laden Sie `hive_<version>_linux_<arch>.tar.gz` herunter und entpacken Sie es
+vollständig in ein eigenes Verzeichnis; löschen Sie vorher ein älteres Archiv
+aus Ihrem Download-Ordner. Die Dateien gehören zusammen: Der Hive
+sucht die anderen neben sich, und `bundle.json` nennt, was zu dieser Version
+gehört. Wer nur einzelne Dateien aus dem Archiv kopiert, bekommt einen Hive,
+dem Funktionen fehlen.
 
 ```bash
-sudo install -m 755 hive mediamtx /usr/local/bin/
+sudo mkdir -p /usr/local/lib/camhive
+```
+
+```bash
+sudo tar -xzf hive_*_linux_*.tar.gz -C /usr/local/lib/camhive --no-same-owner
+```
+
+```bash
+sudo ln -sf /usr/local/lib/camhive/hive /usr/local/bin/hive
 ```
 
 Sollen die Aufnahmen auf eine andere Festplatte (typisch bei einem Raspberry Pi
@@ -215,6 +232,9 @@ PowerShell **als Administrator** aus:
 cd 'C:\Program Files\Camhive'; .\hive.exe install; .\hive.exe claim --api https://api.camhive.app; .\hive.exe start
 ```
 
+Ein Hive unter Windows zeichnet auf, spielt ab und meldet Bewegung wie jeder
+andere, hat aber noch keine [Personenerkennung](person-detection.md).
+
 Die Daten liegen in `C:\ProgramData\Camhive`. Der Dienst heißt `camhive-hive`
 und erscheint unter Dienste als "Camhive Hive".
 
@@ -248,7 +268,7 @@ Festplatte.
 |---|---|
 | `hive status` | `running`, `stopped` oder `unknown`, dann was der laufende Hive meldet: seine Version, das letzte Update oder die letzte Zurücknahme, die angebotene Version, ob dieser Befehl älter ist als der Hive, und eine Zeile `lan: https://<address>:<port>` pro lokaler Adresse (um den Hive [ohne Internet](connection.md#ohne-internet-den-hive-über-seine-adresse-öffnen) zu öffnen). Endet mit 0, ob ein Hive antwortet oder nicht, mit 1 nur, wenn der Dienststatus nicht lesbar ist; Skripte lesen die erste Zeile |
 | `hive start` / `stop` / `restart` | Den Dienst steuern |
-| `hive install` / `uninstall` | Den Dienst einrichten oder entfernen; Aufnahmen bleiben erhalten. Der Dienst startet `hive-updater`, der den Hive startet (siehe Aktualisieren) |
+| `hive install` / `uninstall` | Den Dienst einrichten oder entfernen; Aufnahmen bleiben erhalten, unter Linux auch der Systembenutzer `camhive-detect`, den `install` anlegt. Der Dienst startet `hive-updater`, der den Hive startet (siehe Aktualisieren) |
 | `hive run` | Im Vordergrund laufen (zum Ausprobieren) |
 | `hive diag` | Ein Diagnosepaket schreiben, siehe [Fehlerbehebung](troubleshooting.md) |
 | `hive version` | Version, Commit und Build-Datum dieses Befehls, markiert mit `(this binary)`, dann die Version des laufenden Hives; `hive --version` gibt nur die erste Zeile aus |
@@ -356,12 +376,38 @@ Paket, wenn es erscheint, oder ignorieren Sie es.
 `hive.yaml not readable, tried the default 127.0.0.1:16016` und fragen dort;
 wurde `listen_addr` verlegt, führen Sie sie mit `sudo` aus. Hives mit v0.1.4
 oder älter haben noch keinen Updater und brauchen einmal eine manuelle
-Installation des neuen Pakets oder Archivs:
+Installation des neuen Pakets oder Archivs. Ebenso einmal ein Hive, den Sie als
+v0.1.12 oder älter installiert haben, damit er die
+[Personenerkennung](person-detection.md) bekommt: Sein Updater installiert die
+neue Version ohne den Detektor.
 
 - **deb oder rpm:** Installieren Sie das neue Paket. Der Dienst, sein
   Datenverzeichnis (`CAMHIVE_DATA_DIR`), Identität, Konfiguration und
   Aufnahmen bleiben erhalten; ein Dienst, der den Hive direkt gestartet hat,
   wird auf den Updater umgestellt.
-- **Archiv:** Ersetzen Sie `hive`, `hive-updater` und `mediamtx` durch die
-  Dateien aus dem neuen Archiv, dann `sudo hive install` (stellt den Dienst auf
-  den Updater um, falls er es noch nicht war) und `sudo hive restart`.
+- **Archiv:** Entpacken Sie das neue Archiv wie unter
+  [Linux aus dem Archiv](#linux-aus-dem-archiv-jede-distribution-raspberry-pi)
+  und richten Sie den Dienst dann einmal neu ein, damit er die neuen Dateien
+  startet und bekommt, was neuere Versionen brauchen (`hive-updater`, den
+  Systembenutzer `camhive-detect`, eine eigene Kontrollgruppe). Aufnahmen,
+  Einstellungen und Anmeldung bleiben erhalten.
+
+  Haben Sie mit `CAMHIVE_DATA_DIR` installiert, geben Sie dasselbe Verzeichnis
+  wieder an, sonst startet der Hive mit einem leeren:
+
+  ```bash
+  sudo hive stop && sudo hive uninstall && sudo CAMHIVE_DATA_DIR=/media/usb/camhive hive install && sudo hive start
+  ```
+
+  Nur wenn Sie ohne diese Angabe installiert haben:
+
+  ```bash
+  sudo hive stop && sudo hive uninstall && sudo hive install && sudo hive start
+  ```
+
+  Lag Ihr Hive bisher in `/usr/local/bin`, löschen Sie dort die alten Dateien
+  `mediamtx` und `hive-updater`. Spätere Versionen entpacken Sie in dasselbe
+  Verzeichnis und führen `sudo hive restart` aus. Entpacken Sie immer das ganze
+  Archiv: Eine Mischung zweier Versionen wird nicht übernommen, und der Hive
+  läuft mit der bisherigen Version weiter (in seinen Aktivitäten steht „Update
+  abgelehnt“).

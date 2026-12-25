@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,7 +29,7 @@ func TestSegmentDurationChangesForEveryPathAndTheNextOnes(t *testing.T) {
 	apiPort, _ := strconv.Atoi(port)
 	m := &MediaMTX{
 		MediaMTXConfig: MediaMTXConfig{Host: host, APIPort: apiPort, ArchiveDir: "/a", SegmentDuration: 10 * time.Minute},
-		client:         srv.Client(), cmd: &exec.Cmd{}, // running, as far as api() can tell
+		client:         srv.Client(), proc: &process{}, // running, as far as api() can tell
 		pulls: map[string]*pullHandle{"cam_2/sub": {}, "cam_1/main": {}},
 	}
 

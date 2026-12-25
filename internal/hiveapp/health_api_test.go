@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/camhive/hive/internal/domain/camera"
 	"github.com/camhive/hive/internal/health"
 	"github.com/camhive/hive/internal/hiveapp"
+	"github.com/camhive/hive/internal/pull"
 	"github.com/camhive/hive/internal/store"
 )
 
@@ -45,8 +47,9 @@ func newHealthAPI(t *testing.T, with ...func(*hiveapp.Deps)) (*apiFixture, camer
 	_, _ = st.Events().Append(context.Background(), store.Event{Camera: string(a.ID), Kind: "camera.online", At: at.Add(time.Minute)})
 	_, _ = st.Events().Append(context.Background(), store.Event{Camera: string(b.ID), Kind: "camera.online", At: at})
 	fh := fakeHealth{cams: map[string]health.CameraHealth{
-		string(a.ID): {Camera: string(a.ID), Enabled: true, Online: true, Streams: map[string]health.StreamHealth{"main": {Stream: "main", Online: true, BitrateKbps: 1500, Tracks: []string{"H264"}}}},
-		string(b.ID): {Camera: string(b.ID), Enabled: true, Online: false, Streams: map[string]health.StreamHealth{"main": {Stream: "main", Online: false, LastError: "connection refused"}}},
+		string(a.ID): {Camera: string(a.ID), Enabled: true, Online: true, Streams: map[string]health.StreamHealth{"main": {Stream: "main", Online: true, BitrateKbps: 1500, Tracks: []string{"H264"}, LoginInClear: true}}},
+		string(b.ID): {Camera: string(b.ID), Enabled: true, Online: false, Streams: map[string]health.StreamHealth{"main": {Stream: "main", Online: false, LastError: "connection refused",
+			NotConnected: &pull.Failure{Reason: pull.LoginRefused, At: at}}}},
 	}}
 	d := hiveapp.Deps{Store: st, Verifier: auth.NewVerifier("hv_1", auth.Keys{"k1": iss.PublicKey()}), Version: "test", Health: fh}
 	for _, w := range with {
@@ -75,6 +78,51 @@ func TestHealthPerCameraAndOverviewRespectScope(t *testing.T) {
 	owner := f.token(t, auth.RoleOwner, "*")
 	if r := f.do(t, "GET", "/v0/health/cameras", owner, nil); r.Status != 200 || len(r.List) != 2 {
 		t.Fatalf("overview for owner: %d %v", r.Status, r.List)
+	}
+}
+
+// The camera API says why an offline camera is not connected and when that
+// was last tried, and nothing of the kind for one that is online (#194).
+func TestHealthSaysWhyACameraIsNotConnected(t *testing.T) {
+	f, a, b := newHealthAPI(t)
+	owner := f.token(t, auth.RoleOwner, "*")
+	main := func(id camera.ID) map[string]any {
+		t.Helper()
+		r := f.do(t, "GET", "/v0/cameras/"+string(id)+"/health", owner, nil)
+		if r.Status != 200 {
+			t.Fatalf("health: %d %v", r.Status, r.Body)
+		}
+		return r.Body["streams"].(map[string]any)["main"].(map[string]any)
+	}
+	want := map[string]any{"reason": "login_refused", "last_attempt": "2026-11-09T10:00:00Z"}
+	if got := main(b.ID)["not_connected"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("offline camera: %v, want %v", got, want)
+	}
+	if got, there := main(a.ID)["not_connected"]; there {
+		t.Fatalf("online camera: %v", got)
+	}
+}
+
+// That a camera's login travels in clear is for the owner to know: to others
+// on the network it would say where to listen (ADR-0017, decision 10).
+func TestOnlyTheOwnerIsToldOfALoginInClear(t *testing.T) {
+	f, a, _ := newHealthAPI(t)
+	owner, viewer := f.token(t, auth.RoleOwner, "*"), f.token(t, auth.RoleViewer, string(a.ID))
+	for _, tc := range []struct {
+		who, token string
+		want       any
+	}{{"owner", owner, true}, {"viewer", viewer, nil}, {"owner again", owner, true}} {
+		one := f.do(t, "GET", "/v0/cameras/"+string(a.ID)+"/health", tc.token, nil).Body
+		all := f.do(t, "GET", "/v0/health/cameras", tc.token, nil).List
+		for _, h := range append(all, one) {
+			if h["camera"] != string(a.ID) {
+				continue
+			}
+			main := h["streams"].(map[string]any)["main"].(map[string]any)
+			if main["login_in_clear"] != tc.want || main["online"] != true {
+				t.Errorf("%s: %v, want login_in_clear %v", tc.who, main, tc.want)
+			}
+		}
 	}
 }
 

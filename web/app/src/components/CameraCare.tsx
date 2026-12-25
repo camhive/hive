@@ -1,20 +1,28 @@
 import { useTranslation } from "react-i18next";
-import type { CameraHealth, HiveClient } from "@camhive/api";
+import type { CameraHealth, HiveCamera, HiveClient } from "@camhive/api";
 import type { Hive } from "@/lib/hives";
 import { useHiveCapability } from "@/lib/capabilities";
 import { useCameraCare } from "@/lib/hiveApi";
 import { careFacts } from "@/lib/cameraCare";
+import { isOffline, offlineSince } from "@/lib/cameraOffline";
 
-/** The health line on the camera page (#163): what the hive saw and what to do. */
-export function CameraCareLine({ hive, client, cameraId }: { hive: Hive; client: HiveClient | null; cameraId: string }) {
+/**
+ * The health line on the camera page (#163): what the hive saw and what to
+ * do. An offline camera has no health to judge: the line says since when it
+ * is offline (#194), and nothing while the app does not know.
+ */
+export function CameraCareLine({ hive, client, camera, health }: { hive: Hive; client: HiveClient | null; camera: HiveCamera; health?: CameraHealth }) {
   const { t, i18n } = useTranslation();
   const cap = useHiveCapability(hive, "camera.care");
-  const care = useCameraCare(hive, client, cameraId, cap.has).data;
+  const care = useCameraCare(hive, client, camera.id, cap.has).data;
+  const when = (iso?: string) => (iso ? new Date(iso).toLocaleString(i18n.language, { dateStyle: "short", timeStyle: "short" }) : "");
   if (!cap.has || !care?.checked_at) return null;
   if (!care.degraded) {
-    return <p className="text-sm muted" data-testid="camera-care">{t("cameraCare.title")}: {t("cameraCare.ok")}</p>;
+    const offline = isOffline(camera, health) && when(offlineSince(health));
+    const state = health?.online ? t("cameraCare.ok") : offline ? t("cameraCare.offlineSince", { time: offline }) : "";
+    return state ? <p className="text-sm muted" data-testid="camera-care">{t("cameraCare.title")}: {state}</p> : null;
   }
-  const since = care.since ? new Date(care.since).toLocaleString(i18n.language, { dateStyle: "short", timeStyle: "short" }) : "";
+  const since = when(care.since);
   return (
     <div role="status" className="callout text-sm space-y-1" data-testid="camera-care">
       <p className="font-medium">{t("cameraCare.title")}: {since ? t("cameraCare.degradedSince", { time: since }) : t("cameraCare.degraded")}</p>

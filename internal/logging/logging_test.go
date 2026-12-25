@@ -119,3 +119,25 @@ func names(es []os.DirEntry) []string {
 	}
 	return out
 }
+
+func TestRedactText(t *testing.T) {
+	for in, want := range map[string]string{
+		"bad status code: 404 (Not Found)":                        "bad status code: 404 (Not Found)",
+		`dial "rtsp://admin:hunter2@10.0.0.9/x": refused`:         `dial "rtsp://***@10.0.0.9/x": refused`,
+		"rtsp://a:hunter2@h/1 and rtsps://b:p@ss/hunter2@h:322/2": "rtsp://***@h/1 and rtsps://***@h:322/2",
+		"rtsp://10.0.0.9/x is not there, ask admin@example.com":   "rtsp://10.0.0.9/x is not there, ask admin@example.com",
+		// Logins in the query or the path, as many cameras' stream URLs have them.
+		"open rtsp://h/live?channel=1&user=admin&password=hunter2&subtype=0 failed": "open rtsp://h/live?channel=1&user=***&password=***&subtype=0 failed",
+		"rtsp://h/user=admin_password=hunter2_channel=1.sdp?real_stream":            "rtsp://h/user=***",
+		`{"error":"GET /cgi?USR=admin\u0026pwd=hunter2: 401"}`:                      `{"error":"GET /cgi?USR=*** 401"}`,
+		"/x?passwd=hunter2 /x?pass=hunter2 /x?pw=hunter2 /x?token=hunter2":          "/x?passwd=*** /x?pass=*** /x?pw=*** /x?token=***",
+		"/x?next=%2Flive%3Fpassword%3Dhunter2":                                      "/x?next=%2Flive%3Fpassword%3D***",
+		// A login without a scheme.
+		"cannot open admin:hunter2@10.0.0.9:554, nor url=b:p@ss@h": "cannot open ***@10.0.0.9:554, nor url=***@h",
+		"dial tcp 10.0.0.9:554: connect: connection refused":       "dial tcp 10.0.0.9:554: connect: connection refused",
+	} {
+		if got := logging.RedactText(in); got != want {
+			t.Errorf("RedactText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

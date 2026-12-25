@@ -3,12 +3,14 @@ package ptz_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/camhive/hive/internal/camsim"
 	"github.com/camhive/hive/internal/domain/camera"
+	"github.com/camhive/hive/internal/onvif"
 	"github.com/camhive/hive/internal/ptz"
 )
 
@@ -101,5 +103,17 @@ func TestUnreachableCameraReportsErrorNotUnsupported(t *testing.T) {
 	defer cancel()
 	if _, err := ctl.Supported(ctx, cam); err == nil || errors.Is(err, ptz.ErrUnsupported) {
 		t.Fatalf("unreachable: %v", err)
+	}
+}
+
+// A camera that redirects does not take the login elsewhere (#236).
+func TestPTZIsNotRedirected(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("another host was asked") }))
+	defer other.Close()
+	h, _ := camsim.ONVIFHandler(camsim.Config{Redirect: camsim.Redirect{Path: "/onvif/ptz_service", To: other.URL, Status: http.StatusTemporaryRedirect}})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	if err := ptz.New().Move(t.Context(), onvifCamera(t, srv.URL+"/onvif/device_service", true), 1, 0, 0); !errors.Is(err, onvif.ErrRedirect) {
+		t.Errorf("err = %v", err)
 	}
 }

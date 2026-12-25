@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 
 	"gopkg.in/natefinch/lumberjack.v2"
@@ -93,6 +94,21 @@ func RedactURL(raw string) string {
 	u.User = url.UserPassword(u.User.Username(), "***")
 	// url.String escapes "***"; keep it readable.
 	return strings.Replace(u.String(), url.UserPassword(u.User.Username(), "***").String(), u.User.Username()+":***", 1)
+}
+
+// The forms a login has in a text: before the @ of an address, with or
+// without a scheme, and as a parameter, which cameras also write into the
+// path (/user=a_password=b_channel=1.sdp) and proxies escape.
+var (
+	loginAt    = regexp.MustCompile(`(\w+://)\S*@|[^\s/:@"'=]+:\S*@`)
+	loginParam = regexp.MustCompile(`(?i)((?:user|username|usr|login|pass|passwd|password|pwd|psw|pw|token|auth)(?:=|%3D))[^&\s"']*`)
+)
+
+// RedactText strikes out the logins inside a text the Hive did not write
+// itself (an error of the engine, a camera's answer). It rather takes too
+// much: up to the last @ of the word, and a parameter up to the next &.
+func RedactText(s string) string {
+	return loginParam.ReplaceAllString(loginAt.ReplaceAllString(s, "${1}***@"), "${1}***")
 }
 
 // fanout sends every record to all handlers.

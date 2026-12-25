@@ -5,10 +5,13 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/camhive/hive/internal/pull"
 )
 
 // api/hive-openapi.yaml must stay a valid document (the web client's types
@@ -38,5 +41,22 @@ func TestHiveOpenAPIDocumentMatchesTheMux(t *testing.T) {
 				t.Errorf("%s %s: documented but not served (status %d, %s)", method, path, res.StatusCode, res.Header.Get("Content-Type"))
 			}
 		}
+	}
+}
+
+// The document lists exactly the reasons the hive gives (ADR-0015, decision
+// 5): the app's words are checked against the types made from it.
+func TestHiveOpenAPIListsEveryOfflineReason(t *testing.T) {
+	doc, err := openapi3.NewLoader().LoadFromFile(filepath.Join("..", "..", "api", "hive-openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := doc.Components.Schemas["NotConnected"].Value.Properties["reason"].Value.Enum
+	got := make([]pull.Reason, 0, len(listed))
+	for _, v := range listed {
+		got = append(got, pull.Reason(v.(string)))
+	}
+	if want := pull.Reasons(); !slices.Equal(got, want) {
+		t.Fatalf("api/hive-openapi.yaml lists %v, the hive gives %v", got, want)
 	}
 }

@@ -7,6 +7,9 @@ import { App } from "../src/App";
 import { makeRouter } from "../src/router";
 import { transport } from "../src/lib/transport";
 import { resetCloudForTest } from "../src/lib/cloud";
+import type { DetectionSource } from "@camhive/api";
+import de from "../src/i18n/de.json";
+import en from "../src/i18n/en.json";
 
 /** Minimal RTCPeerConnection: gathering completes at once, connects right after the answer is applied. */
 class FakePC extends EventTarget {
@@ -54,7 +57,7 @@ const care = { camera: "cam_1", checked_at: "2026-11-22T23:00:00Z", degraded: tr
   signals: { streams: [{ stream: "main", last_hour_kbps: 1000, usual_kbps: 2000, day_kbps: 2000, night: false }], missing_s: 0, late_s: 0, reconnects_hour: 12, reconnects_24h: 14,
     clock_drift_s: null, clock_checked_at: null, offline_minutes: [], pattern_hours: [], stream_change: null }, thresholds };
 
-function stub(capabilities: string[]) {
+function stub(capabilities: string[], detection?: object) {
   const calls: string[] = [];
   const hive = { ...baseHive, capabilities };
   vi.stubGlobal("fetch", (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -72,7 +75,7 @@ function stub(capabilities: string[]) {
         case "GET /v0/health/cameras": return json(200, [
           { camera: "cam_1", enabled: true, online: true, streams: {}, care: { degraded: true, reasons: ["bitrate_drop", "reconnects"] } },
           { camera: "cam_2", enabled: true, online: true, streams: {}, care: { degraded: false, reasons: [] } }]);
-        case "GET /v0/cameras/cam_1/care": return json(200, care);
+        case "GET /v0/cameras/cam_1/care": return json(200, { ...care, detection });
         case "GET /v0/cameras/cam_1/ptz": return json(200, { supported: false });
         default: return json(404, { code: "not_found", message: "" });
       }
@@ -129,5 +132,61 @@ describe("camera care in the app (#163)", () => {
     await waitFor(() => expect(calls).toContain("GET /v0/cameras/cam_1/ptz"));
     expect(screen.queryByTestId("camera-care")).toBeNull();
     expect(calls).not.toContain("GET /v0/cameras/cam_1/care");
+  });
+});
+
+describe("what person detection looks at (#230)", () => {
+  async function openDoor(capabilities: string[], detection?: object) {
+    const calls = stub(capabilities, detection);
+    const user = mount();
+    const tiles = await screen.findAllByTestId("tile");
+    await user.click(within(tiles.find((t) => t.dataset.camera === "cam_1")!).getByRole("button", { name: "Open Door" }));
+    return calls;
+  }
+
+  it("says why detection is off for the camera and what to set", async () => {
+    await openDoor(["camera.care", "analytics.objects"], { source: "none", keyframes: "keyframes_sparse", keyframe_interval_s: 20.02, snapshot: "unauthorized" });
+    const line = await screen.findByTestId("detection-source");
+    expect(line).toHaveTextContent("Person detection is off for this camera.");
+    expect(line).toHaveTextContent("The video has a complete picture (I-frame) only every 20 s. In the camera's settings, set the sub stream's I-frame interval to 2 s or less");
+    expect(line).toHaveTextContent("The camera refuses the hive's login for snapshots. Check the camera's login here");
+  });
+
+  it.each([
+    ["redirect", "the camera refers the hive to another address, and the hive does not follow. It may be sending the hive to its sign-in page"],
+    ["address_refused", "The camera gives an address for its snapshots that the hive does not use. The hive only uses an http address on port 80, an https address on port 443"],
+    ["no_jpeg", "The detector of this hive cannot read snapshots. That is not the camera's fault"],
+  ])("names what happened: %s", async (snapshot, words) => {
+    await openDoor(["camera.care", "analytics.objects"], { source: "none", keyframes: "codec", snapshot });
+    const line = await screen.findByTestId("detection-source");
+    expect(line).toHaveTextContent(words);
+    expect(line).not.toHaveTextContent(/web port|I-frame/);
+  });
+
+  it("says that the camera's snapshots are used, and why", async () => {
+    await openDoor(["analytics.objects"], { source: "snapshots", keyframes: "keyframes_none" });
+    const line = await screen.findByTestId("detection-source");
+    expect(line).toHaveTextContent("Person detection looks at the camera's snapshots");
+    expect(line).toHaveTextContent("The video has no complete pictures (I-frames).");
+  });
+
+  it.each([
+    ["the video serves", ["camera.care", "analytics.objects"], { source: "keyframes" }],
+    ["the hive does not know yet", ["camera.care", "analytics.objects"], undefined],
+    ["the hive has no detector", ["camera.care"], { source: "none", keyframes: "codec", snapshot: "unsupported" }],
+  ])("says nothing when %s", async (_, capabilities, detection) => {
+    await openDoor(capabilities, detection);
+    await screen.findByTestId("camera-care");
+    expect(screen.queryByTestId("detection-source")).toBeNull();
+  });
+
+  it("has a sentence in both languages for all that a hive can say", () => {
+    const keyframes = ["codec", "keyframes_sparse", "keyframes_none", "keyframes_undecodable"] satisfies DetectionSource["keyframes"][];
+    const snapshot = ["not_onvif", "unsupported", "no_jpeg", "address_refused", "redirect", "unauthorized", "login_downgrade", "too_large", "not_a_picture", "no_answer"] satisfies DetectionSource["snapshot"][];
+    for (const { detectionSource: words } of [en, de]) {
+      expect(Object.keys(words.keyframes).sort()).toEqual([...keyframes, "keyframes_every"].sort());
+      expect(Object.keys(words.snapshot).sort()).toEqual([...snapshot].sort());
+      expect(Object.keys(words.snapshotAdvice).sort()).toEqual([...snapshot].sort());
+    }
   });
 });

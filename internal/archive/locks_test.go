@@ -28,12 +28,12 @@ func within(t *testing.T, what string, fn func()) {
 func TestDeletionsAndStraysDoNotWaitForAReconcilesRead(t *testing.T) {
 	ctx := context.Background()
 	entered, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
 	slow := func(seg Segment) (SegmentFile, error) {
-		select {
-		case entered <- struct{}{}:
+		first.Do(func() { // closed, not sent: seen however late the test looks
+			close(entered)
 			<-release
-		default:
-		}
+		})
 		return OpenPlain(seg)
 	}
 	idx := newIndex(t, WithOpener(slow))
@@ -44,7 +44,11 @@ func TestDeletionsAndStraysDoNotWaitForAReconcilesRead(t *testing.T) {
 	writeSegment(t, filepath.Join(stream, formatFileTime(t0.Add(time.Hour))+".mp4"), 1)
 	done := make(chan error, 1)
 	go func() { _, err := idx.Reconcile(ctx, root); done <- err }()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("the reconcile ended without reading a file: %v", err)
+	}
 	within(t, "RemoveFile", func() {
 		if _, err := idx.RemoveFile(Segment{Camera: "cam_a", Stream: "main", Start: t0, Path: old}, os.Remove); err != nil {
 			t.Error(err)

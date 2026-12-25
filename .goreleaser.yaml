@@ -3,9 +3,12 @@ version: 2
 project_name: camhive
 env:
 - CGO_ENABLED=0
+- GOFLAGS=-trimpath
 before:
   hooks:
+  - tools/detect-release.sh {{ if .IsSnapshot }}--snapshot {{ end }}{{ .Version }}
   - tools/fetch-mediamtx-release.sh build/mediamtx
+  - rm -rf build/bundle
 builds:
 - id: hive
   main: ./cmd/hive
@@ -27,6 +30,8 @@ builds:
   - -X github.com/camhive/hive/internal/version.commit={{.ShortCommit}}
   - -X github.com/camhive/hive/internal/version.date={{.CommitDate}}
   mod_timestamp: '{{ .CommitTimestamp }}'
+  hooks: &id003
+    post: go run ./tools/bundlemanifest -platform {{ .Os }}_{{ .Arch }} "{{ .Path }}"
 - id: hive-updater
   main: ./cmd/hive-updater
   binary: hive-updater
@@ -42,6 +47,7 @@ builds:
   flags: *id001
   ldflags: *id002
   mod_timestamp: '{{ .CommitTimestamp }}'
+  hooks: *id003
 - id: camsim
   main: ./cmd/camsim
   binary: camsim
@@ -66,12 +72,15 @@ archives:
   - goos: windows
     formats:
     - zip
+  builds_info:
+    owner: root
+    group: root
   files:
-  - LICENSE
-  - THIRD_PARTY_NOTICES.md
-  - README.md
-  - src: build/mediamtx/{{ .Os }}_{{ .Arch }}/*
+  - src: build/bundle/{{ .Os }}_{{ .Arch }}/files/*
     strip_parent: true
+    info:
+      owner: root
+      group: root
 - id: camsim
   ids:
   - camsim
@@ -99,14 +108,12 @@ nfpms:
   - rpm
   bindir: /usr/lib/camhive
   contents:
-  - src: build/mediamtx/{{ .Os }}_{{ .Arch }}/mediamtx
-    dst: /usr/lib/camhive/mediamtx
-    file_info:
-      mode: 493
-  - src: build/mediamtx/{{ .Os }}_{{ .Arch }}/LICENSE.mediamtx
-    dst: /usr/share/doc/camhive-hive/LICENSE.mediamtx
-  - src: LICENSE
-    dst: /usr/share/doc/camhive-hive/LICENSE
+  - src: build/bundle/{{ .Os }}_{{ .Arch }}/files/*
+    dst: /usr/lib/camhive/
+  - src: deploy/packaging/delegate.conf
+    dst: /usr/lib/systemd/system/camhive-hive.service.d/delegate.conf
+  - src: build/bundle/{{ .Os }}_{{ .Arch }}/files/LICENSE*
+    dst: /usr/share/doc/camhive-hive/
   - src: THIRD_PARTY_NOTICES.md
     dst: /usr/share/doc/camhive-hive/THIRD_PARTY_NOTICES.md
   - src: /usr/lib/camhive/hive
@@ -118,6 +125,8 @@ nfpms:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  extra_files: &id004
+  - glob: build/source/*
 snapshot:
   version_template: '{{ incpatch .Version }}-dev+{{ .ShortCommit }}'
 changelog:
@@ -130,7 +139,9 @@ changelog:
     - ^test
     - ^docs
 release:
+  extra_files: *id004
   draft: true
+  replace_existing_draft: true
   github:
     owner: camhive
     name: hive

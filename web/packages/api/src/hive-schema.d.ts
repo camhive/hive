@@ -1625,6 +1625,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/cameras/{id}/events/{event}/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                /** @description The Event's id */
+                event: number;
+            };
+            cookie?: never;
+        };
+        /**
+         * The picture of an Object event (viewer, as archive playback; capability analytics.objects)
+         * @description The JPEG crop around the person (ADR-0025), at most 320 pixels on its long side. It is stored
+         *     with the footage of its time and sealed and deleted with it. An Event may have none: there was
+         *     no footage at that moment, the disk was full, or the footage has been deleted since. While the
+         *     Event goes on, a better picture may replace it. Asking for one does not count as playback for
+         *     the automatic lock.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                    /** @description The Event's id */
+                    event: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "image/jpeg": unknown;
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description `code: no_thumbnail` — the camera has no such Event, or the Event no picture (any more); `code: not_found` — the camera is unknown */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                423: components["responses"]["ArchiveLocked"];
+                /** @description `code: not_ready` — the archive is not available yet */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v0/cameras/{id}/ptz": {
         parameters: {
             query?: never;
@@ -2105,7 +2177,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Read an ONVIF device's information and profiles with stream URLs (owner) */
+        /**
+         * Read an ONVIF device's information and profiles with stream URLs (owner)
+         * @description Every stream URL is on the host of the given address, whatever host the device names (ADR-0017). A profile without a usable rtsp or rtsps address is left out; when none is left the request fails with 502.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2140,7 +2215,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description `code: camera_auth` when the camera rejected the credentials, `code: camera` otherwise */
+                /** @description `code: camera_auth` when the camera rejected the credentials, `code: camera_redirect` when it answered with a redirect, which the hive does not follow, `code: camera` otherwise */
                 502: {
                     headers: {
                         [name: string]: unknown;
@@ -2631,7 +2706,7 @@ export interface components {
              * @description Stable machine-readable code.
              * @enum {string}
              */
-            code: "token_missing" | "token_invalid" | "token_expired" | "clock_skew" | "wrong_hive" | "license_required" | "forbidden" | "not_found" | "invalid" | "bad_json" | "not_ready" | "engine" | "unsupported" | "camera" | "camera_auth" | "plan_limit" | "internal" | "lan_only" | "local_login_disabled" | "local_login_rate_limited" | "invalid_credentials" | "weak_password" | "invalid_update_window" | "updates_unavailable" | "archive_locked" | "encryption_on" | "encryption_off" | "wrong_passphrase" | "unlock_rate_limited" | "moving";
+            code: "token_missing" | "token_invalid" | "token_expired" | "clock_skew" | "wrong_hive" | "license_required" | "forbidden" | "not_found" | "invalid" | "bad_json" | "not_ready" | "engine" | "unsupported" | "camera" | "camera_auth" | "camera_redirect" | "plan_limit" | "internal" | "lan_only" | "local_login_disabled" | "local_login_rate_limited" | "invalid_credentials" | "weak_password" | "invalid_update_window" | "updates_unavailable" | "archive_locked" | "encryption_on" | "encryption_off" | "wrong_passphrase" | "unlock_rate_limited" | "moving" | "no_thumbnail";
             message: string;
         };
         /** @description The hive does not record (#172, ADR-0024 amendment): since when and why, from the hive's
@@ -2641,21 +2716,23 @@ export interface components {
          *     gone (its disk's mount vanished); archive_changed: it is on another disk than when the hive
          *     started (restart the hive once the disk is back); archive_unwritable: it cannot be read, or a
          *     test write into it failed, at two checks in a row; database: the hive's database answered with
-         *     I/O, corruption or read-only errors twice in a row; engine_stalled: a camera is online but no
-         *     new segment for recording_stall_minutes plus a segment's length, at two checks.
+         *     I/O, corruption or read-only errors twice in a row; engine_down: no video engine runs, at two
+         *     checks in a row, for example because another program holds one of its ports (#233);
+         *     engine_stalled: a camera is online but no new segment for recording_stall_minutes plus a
+         *     segment's length, at two checks.
          *      */
         NotRecording: {
             /** Format: date-time */
             since: string;
             /** @enum {string} */
-            reason: "disk_not_mounted" | "archive_missing" | "archive_changed" | "archive_unwritable" | "database" | "engine_stalled";
+            reason: "disk_not_mounted" | "archive_missing" | "archive_changed" | "archive_unwritable" | "database" | "engine_down" | "engine_stalled";
             /** @description What was seen (paths, errors); only in /healthz to programs on this machine */
             detail?: string;
         };
         HiveInfo: {
             /**
-             * @description The running hive version
-             * @example 0.1.6
+             * @description How the running hive names itself: the release version, then the commit and the build time; a local build starts with dev
+             * @example 0.1.6 (abc1234, 2026-11-08T10:00:00Z)
              */
             version: string;
             /** @description Present while the hive does not record (#172); absent while it records, and from hives older than 0.1.11 */
@@ -2668,7 +2745,9 @@ export interface components {
             /**
              * @description What this hive's software can do (ADR-0022), sorted. Names are never removed or
              *     renamed; an incompatible change gets a new name. A hive that reports no list
-             *     (v0.1.6 or older) has the v0.1.6 baseline.
+             *     (v0.1.6 or older) has the v0.1.6 baseline. `analytics.objects` (ADR-0025) is there only
+             *     when the hive's object detector has passed its start since the hive started, also while
+             *     detection pauses (`analytics.degraded`); it says nothing about the licence.
              *
              * @example [
              *       "archive.delete",
@@ -2697,7 +2776,10 @@ export interface components {
             update_channel: "stable" | "beta";
         };
         UpdateStatus: components["schemas"]["UpdateSettings"] & components["schemas"]["UpdateReports"] & {
-            /** @example 0.1.6 */
+            /**
+             * @description How the running hive names itself; the release version is its first word
+             * @example 0.1.6 (abc1234, 2026-11-08T10:00:00Z)
+             */
             running: string;
             /** @description false: this build never updates itself */
             supported: boolean;
@@ -2942,7 +3024,24 @@ export interface components {
             bytes_received?: number;
             tracks?: string[];
             readers?: number;
+            /** @description The hive's last error of asking its own video engine, without logins; why the camera is not connected is not_connected */
             last_error?: string;
+            not_connected?: components["schemas"]["NotConnected"];
+            /** @description true: the camera takes its login only in clear (RTSP Basic without TLS), so others on the network can read its password (ADR-0017, decision 10). By the last connection that the camera answered. Only to the owner; absent otherwise, and on hives before v0.1.13 */
+            login_in_clear?: boolean;
+        };
+        /** @description Why an offline stream has no video, by the hive's last attempt (ADR-0015, decision 5). Absent while the stream is online, until the first attempt has ended, and on hives before v0.1.13. */
+        NotConnected: {
+            /**
+             * @description unreachable: no connection to the camera's address (no answer in time, refused, no route, unknown name); login_refused: the camera refuses the login or wants one; login_downgrade: the camera has taken its login with Digest before and now wants the password in clear (Basic), which the hive does not send until the owner enters the camera's address or login anew (ADR-0017, decision 10); stream_missing: the camera has no stream at that path; redirect: the camera refers the hive to another address, where the hive does not go, so that the camera's login goes nowhere else (ADR-0017, decision 9); no_video: the address takes the connection and no video comes; engine: the hive's own video engine does not take the stream, which says nothing about the camera; unknown: anything else, the hive's log has the text. More reasons may come: treat one you do not know as unknown.
+             * @enum {string}
+             */
+            reason: "unreachable" | "login_refused" | "login_downgrade" | "stream_missing" | "redirect" | "no_video" | "engine" | "unknown";
+            /**
+             * Format: date-time
+             * @description When the last attempt ended
+             */
+            last_attempt: string;
         };
         CameraHealth: {
             camera?: string;
@@ -2955,14 +3054,14 @@ export interface components {
             /** @description Camera care (#163); absent on hives without it */
             care?: components["schemas"]["CareSummary"];
         };
-        /** @description A timeline Event (ADR-0009, ADR-0020). `id` is stable; a lasting Event (motion, storage.low, disk.failing, disk.failed) is listed from its start, also on later days while it goes on, and gains `end` when it is over. */
+        /** @description A timeline Event (ADR-0009, ADR-0020). `id` is stable; a lasting Event (motion, object.person, storage.low, disk.failing, disk.failed, analytics.degraded) is listed from its start, also on later days while it goes on, and gains `end` when it is over. */
         Event: {
             /** @description Stable for the Event's life on this hive */
             id?: number;
-            /** @description Empty for the hive's own Events (storage.low, disk.failing, disk.failed) */
+            /** @description Empty for the hive's own Events (storage.low, disk.failing, disk.failed, analytics.degraded) */
             camera?: string;
             /** @enum {string} */
-            kind?: "camera.online" | "camera.offline" | "camera.address_changed" | "camera.identity_changed" | "storage.low" | "disk.failing" | "disk.failed" | "motion" | "camera.degraded";
+            kind?: "camera.online" | "camera.offline" | "camera.address_changed" | "camera.identity_changed" | "storage.low" | "disk.failing" | "disk.failed" | "motion" | "camera.degraded" | "object.person" | "analytics.degraded";
             /**
              * Format: date-time
              * @description When it happened or began
@@ -2973,10 +3072,24 @@ export interface components {
              * @description When it ended: equal to `at` for an instantaneous Event, absent while a lasting Event is still going on
              */
             end?: string;
-            /** @description motion: `source` = camera | frames; storage.low: `free_bytes`, `min_free_gb`; disk.failing and disk.failed: `device`, `evidence` (DiskEvidence); camera.degraded: `reasons` at its start */
+            /** @description motion: `source` = camera | frames; storage.low: `free_bytes`, `min_free_gb`; disk.failing and disk.failed: `device`, `evidence` (DiskEvidence); camera.degraded: `reasons` at its start; object.person: ObjectEventData, which may still change while the Event goes on and a few seconds longer; analytics.degraded (object detection pauses for an hour after repeated failures, or does not start: user_refused): `reason` = user_refused | files_changed | directory_refused | protocol_version | unconfined | start_failed | timeout | memory | bad_answers | crash */
             data?: {
                 [key: string]: unknown;
             };
+        };
+        /** @description The `data` of an Object event (ADR-0025): at most one Event of the kind per motion episode and camera, from the first keyframe with a person (which may lie a little before the motion Event's start) to the episode's end. No such Event means that no person was detected, never that nobody was there. */
+        ObjectEventData: {
+            /** @description The id of the motion Event */
+            episode: number;
+            /**
+             * @description The model's own name for what it found; person for object.person
+             * @example person
+             */
+            class: string;
+            /** @description The highest score seen in the episode */
+            confidence: number;
+            /** @description Where, in the keyframe with the highest score: left, top, right and bottom as fractions of the picture's width and height */
+            box: number[];
         };
         CameraPatch: {
             name?: string;
@@ -3283,6 +3396,26 @@ export interface components {
             width?: number;
             height?: number;
         };
+        /** @description What the object detector looks at in this camera's motion episodes (ADR-0025, decision 2). Absent on a hive without a working detector, and while it is not known yet: up to a minute after the camera connected. */
+        DetectionSource: {
+            /**
+             * @description none: detection is off for this camera; keyframes and snapshot say why
+             * @enum {string}
+             */
+            source: "keyframes" | "snapshots" | "none";
+            /**
+             * @description Why the keyframes of the analysed stream do not serve: a codec the detector does not decode, more than 4 s apart, none for a minute, or none that can be decoded alone. Absent when they do
+             * @enum {string}
+             */
+            keyframes?: "codec" | "keyframes_sparse" | "keyframes_none" | "keyframes_undecodable";
+            /** @description The usual time between two keyframes when it is over 4 s; absent before two of them */
+            keyframe_interval_s?: number;
+            /**
+             * @description Why the camera's own snapshot does not serve either: the camera was added by its RTSP address, it has none, the hive's detector takes no JPEG (not the camera's doing), the camera gives a URL the hive does not use (not http or https, a port that is not its own, http for a camera reached over https, over 2048 bytes), it answers with a redirect, it refuses the login, it wants the password in clear (Basic) although it has taken the login with Digest over RTSP (ADR-0017, decision 10), the picture is over 4 MiB or 3840x2160, what it sends is no usable JPEG, or it does not send it, or not within 5 s. Only with source none
+             * @enum {string}
+             */
+            snapshot?: "not_onvif" | "unsupported" | "no_jpeg" | "address_refused" | "redirect" | "unauthorized" | "login_downgrade" | "too_large" | "not_a_picture" | "no_answer";
+        };
         /** @description What camera care (#163) says about a camera, checked every 5 minutes. Bitrate, missing footage and reconnects cover the last hour; the clock and a stream change are single readings; the offline pattern covers a week. Each reason clears only past a level of its own, so it does not flap. One degraded episode is one camera.degraded Event, ended by camera.recovered. */
         CameraCare: {
             camera: string;
@@ -3291,6 +3424,7 @@ export interface components {
              * @description null before the first check (a few minutes after the hive starts)
              */
             checked_at: string | null;
+            detection?: components["schemas"]["DetectionSource"];
             degraded: boolean;
             /**
              * Format: date-time

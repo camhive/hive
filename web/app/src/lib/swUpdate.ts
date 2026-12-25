@@ -3,6 +3,10 @@
 // reloads only when the user taps Update here, so a reload never cuts a
 // live or recorded stream the user is watching. An app left open asks for a
 // new version every hour.
+//
+// A page no service worker controls (a first visit, a forced reload) is never
+// told that the new version took over, so the tap watches the worker itself
+// there, and reloads at once when nothing waits any more.
 import type { RegisterSWOptions } from "vite-plugin-pwa/types";
 
 /**
@@ -14,8 +18,9 @@ import type { RegisterSWOptions } from "vite-plugin-pwa/types";
 export type SwState = "current" | "waiting" | "requested" | "ready";
 
 /**
- * waiting: a version is installed and waits (onNeedRefresh). controlling: a
- * new version controls the page (onNeedReload). timeout: the version did not
+ * waiting: a version is installed and waits (onNeedRefresh). controlling: the
+ * new version took over: it controls the page (onNeedReload), or it is active
+ * and the page has no controller to hear of it. timeout: the version did not
  * take over within ACTIVATE_WITHIN_MS of the tap.
  */
 export type SwEvent = "waiting" | "tap" | "controlling" | "timeout";
@@ -48,6 +53,8 @@ export class SwUpdate {
   private skipWaiting: () => void = () => undefined;
   private reload: () => void = () => undefined;
   private activating: ReturnType<typeof setTimeout> | undefined;
+  private registration: ServiceWorkerRegistration | undefined;
+  private reloading = false;
 
   /** Registers the service worker (virtual:pwa-register's registerSW). */
   attach(register: Register, reload: () => void = () => window.location.reload()): void {
@@ -56,7 +63,10 @@ export class SwUpdate {
       immediate: true,
       onNeedRefresh: () => this.dispatch("waiting"),
       onNeedReload: () => this.dispatch("controlling"),
-      onRegisteredSW: (_url, registration) => { if (registration) checkHourly(registration); },
+      onRegisteredSW: (_url, registration) => {
+        this.registration = registration;
+        if (registration) checkHourly(registration);
+      },
     });
     this.skipWaiting = () => void updateSW();
   }
@@ -73,15 +83,29 @@ export class SwUpdate {
   private dispatch(event: SwEvent): void {
     const { state, effect } = swStep(this.state, event);
     this.state = state;
-    if (effect === "skip-waiting") {
-      this.skipWaiting();
-      this.activating = setTimeout(() => this.dispatch("timeout"), ACTIVATE_WITHIN_MS);
-    }
-    if (effect === "reload") {
+    if (effect === "skip-waiting") this.activate();
+    if (effect === "reload" && !this.reloading) {
+      this.reloading = true; // the takeover can show more than once (the page's controller, the worker's state)
       clearTimeout(this.activating); // it took over: nothing to undo
       this.reload();
     }
     this.listeners.forEach((fn) => fn());
+  }
+
+  /** Lets the new version take over; the reload follows when it has. */
+  private activate(): void {
+    const waiting = this.registration?.waiting;
+    if (this.registration && !waiting) {
+      // Nothing waits: the new version is already active, only this page still runs the old code.
+      this.dispatch("controlling");
+      return;
+    }
+    this.skipWaiting();
+    if (waiting && !navigator.serviceWorker?.controller) {
+      // No worker controls this page, so no takeover is reported to it: the worker's own state tells.
+      waiting.addEventListener("statechange", () => { if (waiting.state === "activated") this.dispatch("controlling"); });
+    }
+    this.activating = setTimeout(() => this.dispatch("timeout"), ACTIVATE_WITHIN_MS);
   }
 }
 

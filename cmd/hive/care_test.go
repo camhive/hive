@@ -3,11 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/camhive/hive/internal/camsim"
+	"github.com/camhive/hive/internal/domain/camera"
 	"github.com/camhive/hive/internal/health"
+	"github.com/camhive/hive/internal/onvif"
 	"github.com/camhive/hive/internal/store"
 )
 
@@ -47,5 +53,31 @@ func TestDegradedEpisodesAreOneEventAndARecovery(t *testing.T) {
 	}
 	if c, _ := st.Events().Range(ctx, "cam_c", at.Add(-time.Hour), at.Add(3*time.Hour)); len(c) != 1 || c[0].End.IsZero() {
 		t.Fatalf("disabled camera's episode %+v", c)
+	}
+}
+
+// The question for a camera's clock is not redirected, neither the one
+// without a login nor the one with it, which only a camera that refused the
+// first gets (#236).
+func TestTheClockIsTheCamerasOwn(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("another host was asked") }))
+	defer other.Close()
+	refuse, _ := camsim.ONVIFHandler(camsim.Config{Username: "admin", Password: "pw"})
+	redirect, _ := camsim.ONVIFHandler(camsim.Config{Redirect: camsim.Redirect{Path: "/onvif/", To: other.URL, Status: http.StatusTemporaryRedirect}})
+	for name, answers := range map[string][]http.Handler{"at once": {redirect}, "after a refusal": {refuse, redirect}} {
+		asked := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked++
+			answers[min(asked, len(answers))-1].ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		c, err := camera.New(camera.Spec{Name: "Door", Source: camera.Source{Kind: camera.SourceONVIF, Address: srv.URL + "/onvif/device_service"},
+			Credentials: camera.Credentials{Username: "admin", Password: "pw"}}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cameraClock(t.Context(), c); !errors.Is(err, onvif.ErrRedirect) || asked != len(answers) {
+			t.Errorf("%s: %v after %d requests", name, err, asked)
+		}
 	}
 }

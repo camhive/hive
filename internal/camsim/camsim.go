@@ -23,7 +23,7 @@ type Simulator struct {
 	cfg    Config
 	log    *slog.Logger
 	cancel context.CancelFunc
-	procs  []*exec.Cmd
+	procs  map[string]*exec.Cmd // by name
 	http   *http.Server
 	done   chan struct{}
 	ptz    *ptzLog
@@ -48,7 +48,7 @@ func New(cfg Config, opts ...Option) (*Simulator, error) {
 	if cfg.FFmpegPath, err = lookPath(cfg.FFmpegPath, "ffmpeg"); err != nil {
 		return nil, err
 	}
-	s := &Simulator{cfg: cfg, log: slog.New(slog.DiscardHandler), done: make(chan struct{}), ptz: newPTZLog()}
+	s := &Simulator{cfg: cfg, log: slog.New(slog.DiscardHandler), done: make(chan struct{}), ptz: newPTZLog(), procs: map[string]*exec.Cmd{}}
 	for _, o := range opts {
 		o(s)
 	}
@@ -98,6 +98,10 @@ func (s *Simulator) Start(ctx context.Context) (err error) {
 		return err
 	}
 
+	s.cfg.pictures = func(cam Camera) ([]byte, error) {
+		return os.ReadFile(filepath.Join(s.cfg.WorkDir, cam.pictureFile())) //nolint:gosec // our directory, a validated name
+	}
+
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 
@@ -121,13 +125,24 @@ func (s *Simulator) Start(ctx context.Context) (err error) {
 func (s *Simulator) startPublishers(ctx context.Context) error {
 	for _, cam := range s.cfg.Cameras {
 		for _, st := range []Stream{Main, Sub} {
-			name := "ffmpeg-" + cam.Name + "-" + string(st)
-			if err := s.spawn(ctx, name, s.cfg.FFmpegPath, s.cfg.ffmpegArgs(cam, st)...); err != nil {
+			if err := s.spawn(ctx, publisherName(cam.Name, st), s.cfg.FFmpegPath, s.cfg.ffmpegArgs(cam, st)...); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func publisherName(camera string, st Stream) string { return "ffmpeg-" + camera + "-" + string(st) }
+
+// DropStream takes a stream away for good: the camera goes on and answers 404
+// for its path, as one whose stream was renamed or switched off.
+func (s *Simulator) DropStream(camera string, st Stream) error {
+	p := s.procs[publisherName(camera, st)]
+	if p == nil {
+		return fmt.Errorf("camsim: camera %q has no stream %q", camera, st)
+	}
+	return p.Process.Kill()
 }
 
 // startONVIF serves the ONVIF mock and, when the network allows, WS-Discovery.
@@ -160,7 +175,7 @@ func (s *Simulator) spawn(ctx context.Context, name, bin string, args ...string)
 		return fmt.Errorf("camsim: start %s: %w", name, err)
 	}
 	s.log.Info("started", "proc", name, "pid", cmd.Process.Pid)
-	s.procs = append(s.procs, cmd)
+	s.procs[name] = cmd
 	go func() {
 		err := cmd.Wait()
 		_ = logFile.Close()
@@ -245,5 +260,5 @@ func (s *Simulator) Stop() {
 			_ = p.Process.Kill()
 		}
 	}
-	s.procs = nil
+	clear(s.procs)
 }

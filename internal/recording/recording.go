@@ -2,8 +2,8 @@
 // amendment): the archive's disk is mounted where it is configured, the
 // archive root is there on the device it was first seen on and takes a
 // synced write; the database takes a write without SQLite's I/O,
-// corruption or read-only errors; and segments keep starting while a
-// camera is online. The verdict lives in memory only: it is the alarm for
+// corruption or read-only errors; a video engine runs; and segments keep
+// starting while a camera is online. The verdict lives in memory only: it is the alarm for
 // the disk the store and the archive live on, so it never goes through
 // them. A Watchdog checks once a minute and tells each change.
 package recording
@@ -31,6 +31,7 @@ const (
 	ArchiveChanged    Reason = "archive_changed"    // the archive root is on another device than when first seen
 	ArchiveUnwritable Reason = "archive_unwritable" // the root cannot be read, or a small synced write into it failed, twice in a row
 	Database          Reason = "database"           // SQLite answered with I/O, corruption or read-only errors twice in a row
+	EngineDown        Reason = "engine_down"        // no video engine runs, at two checks in a row (#233)
 	EngineStalled     Reason = "engine_stalled"     // no new segment for Stall while a camera is online, at two checks
 )
 
@@ -66,6 +67,7 @@ type Options struct {
 	Store      func(context.Context) error     // a small write to the database; nil: not judged
 	Newest     func(string) (time.Time, error) // the newest segment's start under the archive root; nil: not judged
 	Online     func() int                      // cameras online now; nil: none
+	Engine     func() error                    // why no video engine runs, nil while one does; nil: not judged
 	OnChange   func(State)                     // the first check and every change between recording and not
 	Logger     *slog.Logger
 
@@ -105,6 +107,9 @@ func New(o Options) *Watchdog {
 	}
 	if o.Online == nil {
 		o.Online = func() int { return 0 }
+	}
+	if o.Engine == nil {
+		o.Engine = func() error { return nil }
 	}
 	if o.Mounted == nil {
 		o.Mounted = func(mp string) bool {
@@ -274,6 +279,7 @@ func (w *Watchdog) measure(ctx context.Context, r reading, observed []error, sto
 	if store.taken {
 		m.store.add(store.err, now)
 	}
+	m.engine.add(w.o.Engine(), now)
 	m.stall.add(w.stalled(r, now), now)
 }
 
@@ -332,7 +338,7 @@ type memory struct {
 	advanced     time.Time // when it last changed, on this watchdog's clock: a file name's time is never compared with now
 	newestFailed bool
 
-	probe, store, stall signal
+	probe, store, engine, stall signal
 }
 
 // signal is a measured condition that needs Confirm failures in a row.
@@ -426,6 +432,8 @@ func judge(r reading, m memory, mountPoint string) (Reason, string) {
 		return ArchiveUnwritable, m.probe.err.Error()
 	case m.store.confirmed():
 		return Database, m.store.err.Error()
+	case m.engine.confirmed():
+		return EngineDown, m.engine.err.Error()
 	case m.stall.confirmed():
 		return EngineStalled, m.stall.err.Error()
 	}

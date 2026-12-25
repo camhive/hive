@@ -8,12 +8,15 @@ package health
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/camhive/hive/internal/domain/camera"
+	"github.com/camhive/hive/internal/logging"
+	"github.com/camhive/hive/internal/pull"
 	"github.com/camhive/hive/internal/video"
 )
 
@@ -50,6 +53,13 @@ type StreamHealth struct {
 	Tracks        []string  `json:"tracks"`
 	Readers       int       `json:"readers"`
 	LastError     string    `json:"last_error,omitempty"`
+	// NotConnected is why the stream has no video and when that was last
+	// tried (ADR-0015, decision 5); nil while online and until an attempt
+	// has ended.
+	NotConnected *pull.Failure `json:"not_connected,omitempty"`
+	// LoginInClear: the camera took its login in clear in the last session
+	// that it answered (ADR-0017, decision 10). The API shows it to the owner.
+	LoginInClear bool `json:"login_in_clear,omitempty"`
 }
 
 // CameraHealth is the state of one camera: online when its main stream is.
@@ -238,13 +248,14 @@ func (m *Monitor) pollStream(ctx context.Context, cs *camState, cam, stream stri
 	ok := err == nil && st.Ready
 	m.opts.OnSample(Sample{Camera: cam, Stream: stream, At: now, Ready: ok, Status: st, Err: err})
 	if err != nil {
-		ss.LastError = err.Error()
+		ss.LastError = logging.RedactText(err.Error())
 	} else {
-		ss.LastError = ""
+		ss.LastError, ss.LoginInClear = "", st.LoginInClear
 	}
 	// Camera-level events follow the main stream; sub streams change silently.
 	if ok {
 		ss.failures, ss.told, ss.seen = 0, false, true
+		ss.NotConnected = nil
 		ss.updateCounters(st, now)
 		if !ss.Online {
 			ss.Online, ss.Since = true, now
@@ -254,7 +265,24 @@ func (m *Monitor) pollStream(ctx context.Context, cs *camState, cam, stream stri
 		}
 		return nil
 	}
-	return ss.failed(cam, m.opts.OfflineAfter, now)
+	events := ss.failed(cam, m.opts.OfflineAfter, now)
+	if !ss.Online {
+		ss.NotConnected = failureOf(st, err, now)
+	}
+	return events
+}
+
+// failureOf is why a stream has no video. An engine that does not answer
+// says nothing about the camera; one that does not know the stream yet has
+// not tried it.
+func failureOf(st video.Status, err error, now time.Time) *pull.Failure {
+	switch {
+	case err == nil:
+		return st.Failure
+	case errors.Is(err, video.ErrNotFound):
+		return nil
+	}
+	return &pull.Failure{Reason: pull.Engine, At: now}
 }
 
 // stream returns the camera's state of a stream, new when there is none.

@@ -12,7 +12,8 @@ Cloud (account, hives, sharing):
 | Confirm your e-mail first | Code not entered yet | Enter the code from the e-mail on the *Confirm e-mail* page. No e-mail, or the code expired: choose *Create account* again with the same e-mail address; an unconfirmed account gets a new code and the old one stops working |
 | Unknown or expired code | Hive claim code older than 10 minutes, e-mail confirmation code older than 15 minutes, or mistyped | Run `hive claim` again / for the e-mail, choose *Create account* again with the same address |
 | This hive is already claimed | The hive belongs to an account | Remove it there, delete `cloud.json`, claim again |
-| Your plan does not include this | A limit (hives, members, shares, sessions) | The box shows the number; upgrade or free a slot |
+| This is over a limit of the plan | A limit of our cloud (hives, people you share with, push devices) | The box shows the number; free a slot, or see *Plan* |
+| Slow down a little, on a hive's page | The hive was opened very often within minutes: many reloads, many tabs | Leave the page open: it tries again by itself after a minute. Close tabs you do not need |
 | The hive did not answer | Hive offline or unreachable | See "Hive offline" below |
 | The hive is already removed | Acting on a revoked hive | Claim it again |
 
@@ -27,6 +28,8 @@ Hive (recordings, cameras, live):
 | The hive is still starting up | Engine or storage not ready | Wait ten seconds; if it stays, check MediaMTX is installed |
 | The hive's video engine reported an error | MediaMTX rejected a camera or path | `engine/mediamtx.log` in the data directory |
 | The camera did not answer / refused the login | Network or credentials | `ffprobe` the RTSP URL from another computer |
+| The camera refers the hive to another address | The camera answered with a redirect, often to HTTPS; the hive does not follow, so that the login goes nowhere else | Turn the redirect off in the camera's settings; check the address |
+| The camera now asks for its password unencrypted | It took the login with Digest before and now offers Basic only; the hive sends nothing | Check that the device at the address is still your camera, then [set it back to Digest](cameras.md#a-camera-that-takes-its-login-only-unencrypted). Entering the login again sends the password unencrypted |
 | Another device answers at that address | Changing a camera's address to one where a different camera or device answers | Check the IP; if you replaced the camera, confirm *It is a new camera* |
 | Unexpected error (code) | Something we did not translate | Send the code with your report |
 
@@ -67,20 +70,37 @@ Live works and Archive says the hive did not answer:
   separate ONVIF user.
 - RTSP paths differ per vendor; see the table in [Cameras](cameras.md).
 
+## A camera is offline
+
+Open the camera, or look at the list: the app says why the hive's last attempt
+to connect failed and what to do. All reasons are in
+[Why a camera is offline](cameras.md#why-a-camera-is-offline).
+
+## Person detection is paused, or shows nothing
+
+The reasons of a pause and what to do about each are in
+[When detection is paused](person-detection.md#when-detection-is-paused). When
+the app shows nothing about persons at all, see
+[The app shows nothing about persons](person-detection.md#the-app-shows-nothing-about-persons).
+
 ## Port already in use when starting
 
 `listen tcp 127.0.0.1:16016: bind: address already in use` means another hive
 process is running, typically a foreground `hive run` next to the service.
 Stop one of them.
 
+`port 9997/tcp is not free` (or 8889/tcp, 8890/udp) in the hive's log and in
+`hive status` is about its video engine: see
+[Recording stopped](#recording-stopped).
+
 ## Recording stopped
 
 The hive checks once a minute that it records: that the folder it records
 into is there, on the same disk as when it started, and takes a small
-write; that its database answers without disk errors; and, while a camera
-is online, that a new recording started within `recording_stall_minutes`
+write; that its database answers without disk errors; that its video engine
+runs; and, while a camera is online, that a new recording started within `recording_stall_minutes`
 (default 10) plus one segment's length. A missing, moved or unmounted disk
-counts at once; a failed write, database errors and a stall only when the
+counts at once; a failed write, database errors, a missing video engine and a stall only when the
 next check finds them too. When one of these fails, the owner
 gets a notification at once ("storage" group, never in a summary; a
 further stop within 15 minutes of the last one is told when they are
@@ -99,6 +119,7 @@ works again, the owner gets "records again" on the same channels.
 | on another disk | the disk was mounted again as a new device, or the folder now is on the system disk | restart the hive (`sudo hive restart`) |
 | cannot write | the disk is full, read-only after errors, or the folder's permissions changed | see [The disk is failing](#the-disk-is-failing) and `hive status` |
 | database errors | `hive.db` answers with I/O or corruption errors | restart the hive; if it stays, the disk is failing |
+| its video engine does not run | another program holds one of the engine's ports, a second hive runs on the same data, or the engine ends or hangs as it starts; `hive status` says which | end that program or that second hive: the hive keeps trying, two seconds after each failed start. Or give the engine other ports in `hive.yaml` (`engine_api_port`, `engine_webrtc_port`, `engine_webrtc_udp_port`) and restart the hive. If the holder is a `mediamtx` that an earlier run of the hive left behind, a hive on Linux ends it by itself and writes so into the activity log; on Windows end it in the Task Manager |
 | no new recording | cameras are online but the video engine writes nothing | `hive diag`, then restart the hive |
 
 The recordings made before the stop stay on the disk; the hive never

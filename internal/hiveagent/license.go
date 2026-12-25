@@ -12,9 +12,9 @@ import (
 )
 
 // Licensing on the hive (ADR-0006, #38): the cloud pushes a signed license
-// (license.set {token}); the agent verifies it with the cloud keys it
-// holds, stores it, and exposes the effective entitlements with grace and
-// expiry handled by auth.License. Local enforcement points (PTZ, retention
+// (license.set, auth.LicenseTokens); the agent verifies it with the cloud
+// keys it holds, stores it, and exposes the effective entitlements with
+// grace and expiry handled by auth.License. Local enforcement points (PTZ, retention
 // cap, offline tokens) read Licensed().
 
 // Licensing holds the current license.
@@ -58,16 +58,14 @@ func (l *Licensing) Usable() bool { return l.Current().Usable(l.now()) }
 
 // licenseSet verifies, stores and applies a pushed license.
 func (a *Agent) licenseSet(ctx context.Context, args json.RawMessage) protocol.Result {
-	var in struct {
-		Token string `json:"token"`
-	}
+	var in auth.LicenseTokens
 	if r := decodeArgs(args, &in); r != nil {
 		return *r
 	}
 	if a.d.Verifier == nil || a.d.License == nil {
 		return protocol.Fail(protocol.ErrCodeNotReady, "licensing not available")
 	}
-	lic, err := a.d.Verifier.VerifyLicense(in.Token)
+	lic, err := a.verifyLicense(in)
 	if err != nil {
 		return protocol.Fail(protocol.ErrCodeInvalid, err.Error())
 	}
@@ -80,6 +78,16 @@ func (a *Agent) licenseSet(ctx context.Context, args json.RawMessage) protocol.R
 	return protocol.Succeed(map[string]any{"state": lic.State(a.d.Now()), "expires_at": lic.ExpiresAt})
 }
 
+// verifyLicense verifies a pushed or stored license and logs what this
+// version could not read of it.
+func (a *Agent) verifyLicense(in auth.LicenseTokens) (auth.License, error) {
+	lic, notes, err := a.d.Verifier.VerifyLicenseTokens(in)
+	for _, n := range notes {
+		a.log.Warn("license", "note", n)
+	}
+	return lic, err
+}
+
 // loadLicense restores the stored license at start, if it still verifies
 // (Restore).
 func (a *Agent) loadLicense(ctx context.Context) {
@@ -90,13 +98,11 @@ func (a *Agent) loadLicense(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	var in struct {
-		Token string `json:"token"`
-	}
+	var in auth.LicenseTokens
 	if json.Unmarshal(raw, &in) != nil {
 		return
 	}
-	lic, err := a.d.Verifier.VerifyLicense(in.Token)
+	lic, err := a.verifyLicense(in)
 	if err != nil {
 		a.log.Warn("stored license", "err", err)
 		return

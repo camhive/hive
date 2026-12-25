@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/camhive/hive/internal/archivekey"
-	"github.com/camhive/hive/internal/capability"
 )
 
 // hiveInfo is GET /v0/hive: what this hive is and can do (ADR-0022).
@@ -19,6 +18,6 @@ type hiveInfo struct {
 }
 
 func (a *api) getHive(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, hiveInfo{Version: a.d.Version, Capabilities: capability.Names(), ArchiveEncryption: a.vaultState(),
+	writeJSON(w, http.StatusOK, hiveInfo{Version: a.d.Version, Capabilities: a.d.Capabilities(), ArchiveEncryption: a.vaultState(),
 		NotRecording: a.notRecording(false)})
 }

@@ -40,7 +40,7 @@ func newRestartable(t *testing.T) *restartable {
 	if r := run(t, h.ag, "keys.set", json.RawMessage(keys)); !r.OK {
 		t.Fatalf("keys.set = %+v", r)
 	}
-	good, _ := iss.IssueLicense(auth.License{HiveID: "hv_1", Entitlements: entitlements.OnPlan(entitlements.PlanPro).Set, IssuedAt: now, ExpiresAt: now.Add(auth.LicenseTTL)})
+	good, _ := iss.IssueLicense(auth.License{HiveID: "hv_1", Entitlements: entitlements.OnPlan(entitlements.PlanSupporter).Set, IssuedAt: now, ExpiresAt: now.Add(auth.LicenseTTL)})
 	if r := run(t, h.ag, "license.set", map[string]string{"token": good}); !r.OK {
 		t.Fatalf("license.set = %+v", r)
 	}
@@ -202,7 +202,7 @@ func TestUnreadableStoredRevocationsHoldBackTheStoredLicense(t *testing.T) {
 	if _, err := h.ver.Verify(tok); !errors.Is(err, auth.ErrLicense) {
 		t.Fatalf("offline token with unreadable revocations: %v, want ErrLicense", err)
 	}
-	if h.lic.Effective().Int(entitlements.HivesMax) != 1 {
+	if h.lic.Effective().Int(entitlements.HivesMax) != 3 {
 		t.Fatal("meanwhile the plan's local features are the Free seed's")
 	}
 
@@ -222,7 +222,7 @@ func TestUnreadableStoredRevocationsHoldBackTheStoredLicense(t *testing.T) {
 	// M3 of the #187 review: the cloud's next license.set (sent after every
 	// revocation) repairs the stored copy, so the next start without the
 	// cloud restores the license again.
-	good, _ := h.iss.IssueLicense(auth.License{HiveID: "hv_1", Entitlements: entitlements.OnPlan(entitlements.PlanPro).Set, IssuedAt: *h.now, ExpiresAt: h.now.Add(auth.LicenseTTL)})
+	good, _ := h.iss.IssueLicense(auth.License{HiveID: "hv_1", Entitlements: entitlements.OnPlan(entitlements.PlanSupporter).Set, IssuedAt: *h.now, ExpiresAt: h.now.Add(auth.LicenseTTL)})
 	if r := run(t, h.ag, "license.set", map[string]string{"token": good}); !r.OK {
 		t.Fatalf("license.set = %+v", r)
 	}

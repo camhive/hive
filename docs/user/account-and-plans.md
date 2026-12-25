@@ -22,38 +22,51 @@ attempts.
 
 ## Plans
 
-Camhive is one subscription per account; every hive you own is included up to
-the plan's count. Cameras are never counted and traffic is never metered.
+Camhive is free, and Free is the whole product: as many cameras as you like,
+recording, live view and archive in full quality at home and away, local
+export, motion, [person detection](person-detection.md) on a hive on Linux,
+notifications. Cameras are never counted, and traffic is never
+billed or capped.
 
-| | Free | Plus | Pro |
-|---|---|---|---|
-| Price | 0 | 5 €/month · 50 €/year | 12 €/month · 120 €/year |
-| Hives | 1 | 3 | 10 (+2 €/month each beyond) |
-| Cameras, local viewing, local export | unlimited | unlimited | unlimited |
-| Users of the account (incl. owner) | 3 | 5 | 15 |
-| Remote sessions at once | 2 | 4 | 10 |
-| Remote quality | sub stream | full | full |
-| Sharing recipients | 2 | 5 | 15 |
-| Remote export | 5/day, up to 5 min | unlimited, up to 60 min | unlimited, API |
-| Notifications | e-mail + push, 1 push device | e-mail + push, 5 push devices | e-mail + push, 20 push devices, + webhooks (planned) |
-| Analytics | motion | + object detection (planned) | + faces/plates, search (planned) |
-| Early access to updates | | | yes |
+Limits exist only where our cloud does the work:
 
-A remote session is one device using a hive through Camhive: opening a hive's
-*Cameras* or *Settings* tab uses one of them, even at home, and the offline
-access the app keeps for an owner uses another.
+| | Free | Supporter |
+|---|---|---|
+| Hives | 3 | 10 |
+| People you share cameras with | 5 | 15 |
+| Remote sessions at once, per hive | 4 | 10 |
+| Longest remote export | 60 minutes | unlimited |
+| Devices with push notifications | 5 | 20 |
 
-*Plan* shows your current plan, add-ons and the comparison table as served by
-the cloud, so the numbers there are authoritative if this page lags behind.
+A remote session is one device, or one browser, using a hive through Camhive.
+However many tabs it has open, it uses one, and 15 minutes after its last use
+of the hive none. One device more ends the session that has gone longest
+without being renewed. That device says so, and gets a session again when one
+is free or when you reload the page. A device of the hive's owner that is at
+home goes on without one, if need be with the
+[local sign-in](connection.md) you set up.
 
-**During the beta** paid plans are assigned by us and promo codes work; card
-payments arrive later. Enter a code under *Plan* → *Redeem*; each code works
-once per account.
+Each session ended early, by one device more or by hand, counts: after about
+ten on one hive within an hour, your own ones included, a device without a
+session waits up to an hour for a new one. An owner's viewing at home goes on
+meanwhile.
 
-**When a plan ends** nothing is deleted. Extra hives go to sleep (they keep
-recording and stay reachable on your network), extra members are deactivated,
-remote sessions drop to the Free count. Upgrading again restores everything.
-You get banners 14, 7 and 1 day before expiry.
+**Supporter** is a voluntary contribution to the cost of our cloud. It raises
+these limits and changes nothing else; nothing is held back from Free.
+Supporters get a code from us: enter it under *Plan* → *Redeem*. Each code
+works once per account. The website's pricing page says whether and how you can
+become a supporter.
+
+*Plan* shows the limits that apply to your account now, as served by the
+cloud, so the numbers there are authoritative if this page lags behind.
+
+**When a supporter's term ends** you are back on the limits of Free and
+nothing is deleted. The hives you have stay connected and the people you share
+with keep their access; you only cannot add another until you are below the
+limit. Of your devices with push, the five newest go on receiving, and an
+export from away from home is at most 60 minutes long again.
+
+Webhooks are planned for everyone; they are not built yet.
 
 ## Notifications
 
@@ -70,6 +83,7 @@ also has *Recording stopped*, *Disk failing* and *Camera needs attention*
 | Back online | after an offline notification, when the camera or hive is back, on the same channels | as the offline one |
 | Storage low | when the archive disk can no longer keep the free space you set; and *storage is fine again* when there is room, on the same channels | e-mail and push |
 | Motion | when motion starts on a camera that had none for its cooldown (10 minutes unless you change it); after a push the camera stays silent until it has been quiet that long | push (e-mail is off) |
+| Person detected | when a hive that detects persons finds one in motion: instead of that motion's notification, never beside it (see [Every motion or persons only](#every-motion-or-persons-only)) | as motion |
 
 Push needs a device first (below); until then you get e-mail only.
 
@@ -91,6 +105,36 @@ Motion has a **When**:
 
 Summaries are counted per hive and in your time zone. Offline and storage
 notifications always come as they happen, because they need you to act.
+
+### Every motion or persons only
+
+On a hive that detects persons, each camera has the choice **Notify about**:
+open the camera on its hive page and choose *Notifications*.
+
+- *Every motion* (the default): motion notifies as in the table above. If the
+  hive then finds a person, usually within seconds, the notification on your
+  phone changes to *Person detected on Front door*, without a second sound.
+  An e-mail already sent is not followed by a second one. While motion is
+  held back by the cooldown, a person in it is too.
+- *Persons only*: motion alone does not notify; a person does. The cooldown
+  then waits only for a spell without persons, so a tree in the wind does not
+  hide the visitor behind it.
+
+Whatever you choose, one motion gives at most one notification, and quiet
+hours, *At home*, summaries, the daily limit and mutes hold persons like any
+motion. A summary counts them apart: *14 motion episodes on 3 cameras, first
+08:12, last 17:40, a person detected in 2*.
+
+*Persons only* is never silent because nobody looked. When the hive could not
+check a motion for persons, for example while detection is paused because the
+computer is busy, you are notified of the motion with the sentence *Person
+detection did not check this motion.* The same holds for a hive that cannot
+detect persons (any more), and for a camera whose picture the hive cannot use
+for it: the camera's page then says why and
+[what to set](cameras.md#person-detection-and-the-cameras-video).
+A motion without a person in its notification does not mean that nobody was
+there: detection can miss somebody. How well it does and when it pauses is on
+[its own page](person-detection.md).
 
 ### Outages remind you until you know
 
@@ -196,15 +240,15 @@ otherwise notify you all day. Camhive keeps it down in four ways:
 On the hive itself, each camera has a **motion sensitivity** and calms
 itself on a windy day; see [Cameras](cameras.md#motion-sensitivity).
 
-- **Channels.** Every plan includes e-mail and push. Webhooks for Pro are
-  planned (#111).
+- **Channels.** Every plan includes e-mail and push. Webhooks are planned
+  (#111).
 - **Push devices.** Under *Push on your devices*, choose *Get push
   notifications on this device* in each browser or phone that should get
-  them, and allow notifications when the browser asks. Free includes one
-  device, Plus five, Pro twenty. The list shows your devices; remove
-  one you no longer use. After a downgrade, the devices above the new
-  limit are kept but get nothing (marked *over your plan's limit*) until
-  you upgrade or remove another. *Send a test notification* (once a minute) checks that
+  them, and allow notifications when the browser asks. Free includes five
+  devices, Supporter twenty. The list shows your devices; remove
+  one you no longer use. When a supporter's term ends, the devices above
+  the limit are kept but get nothing (marked *over your plan's limit*) until
+  you remove another. *Send a test notification* (once a minute) checks that
   push reaches your devices. Tapping a notification opens the camera (for
   motion, on that day's recordings) or the hive.
 - **Signing out** removes this browser from your devices: on a shared
@@ -225,7 +269,8 @@ itself on a windy day; see [Cameras](cameras.md#motion-sensitivity).
 - **Per camera.** Open the camera on its hive page and choose
   *Notifications* to switch motion notifications off for that camera or to
   change its cooldown, how long it must be quiet before it may notify you
-  again (1 to 60 minutes).
+  again (1 to 60 minutes), and, where the hive detects persons, to choose
+  [every motion or persons only](#every-motion-or-persons-only).
 - **Motion that happens while the hive is offline** is not notified later;
   it is on the hive's timeline. A notification about motion arrives within
   seconds or not at all.
@@ -233,20 +278,19 @@ itself on a windy day; see [Cameras](cameras.md#motion-sensitivity).
   the camera's name, what kind of event, when, how much space was free
   (storage low only), how motion was seen (camera or picture), and whether
   it was delivered; for each motion episode it heard of: which hive and
-  camera, when, and the summary it waits for, so it can count them and keep
-  the cooldown; for quiet episodes waiting for a summary only their number
+  camera, when, whether the hive looked for persons and detected one, and the
+  summary it waits for, so it can count them and keep the cooldown; for quiet episodes waiting for a summary only their number
   per hive; for each outage: which hive and camera, what kind, when it
   began and ended, how many reminders went out, when you were last told of
-  it and when you pressed *I know*; for each mute: what it covers and until when. Never a picture or
-  video, never who is at home. These records are deleted after 30 days (an
+  it and when you pressed *I know*; for each mute: what it covers and until when.
+  Never a picture or video, never where in the picture a person is or how
+  sure the hive was, never who is at home. These records are deleted after 30 days (an
   outage 30 days after it ended, a mute 30 days after its end).
 - **Times** in notifications are in your time zone. The app saves your
   browser's zone each time you change these settings; until you do, German
   accounts get German time and all others UTC.
 - Only the owner of a hive gets its notifications; members with shared
   cameras do not yet.
-- A hive put to sleep after a plan ended sends no notifications until it is
-  active again.
 
 ## Activity
 

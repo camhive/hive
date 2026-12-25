@@ -15,7 +15,9 @@ Gerät gespeichert. Es gibt keine Seiten: Scrollen Sie, um weitere Kameras zu
 sehen. Nur Kacheln auf dem Bildschirm streamen; eine weggescrollte Kachel
 pausiert, bis sie wieder sichtbar ist. Jede Kachel zeigt ihren Zustand:
 Verbinde…, Live, Verbinde erneut…, Kamera offline oder Deaktiviert, und hat
-eine Schaltfläche für Vollbild.
+eine Schaltfläche für Vollbild. Bei einer Kamera, die offline ist, nennt die
+Kachel auch den [Grund](cameras.md#warum-eine-kamera-offline-ist); geöffnet sagt
+die Kamera, was zu tun ist.
 
 Klicken Sie auf eine Kamera, um sie zu **öffnen**. Sie rückt nach oben in einen
 großen Player, mit den Aufnahmen des Tages auf einer Zeitleiste darunter
@@ -26,11 +28,8 @@ Jede Kachel und jede Zeile der Liste hat eine Schaltfläche **Aufnahmen**
 (Uhr-Symbol). Sie öffnet die Kamera an ihrer Zeitleiste statt live: Wählen Sie
 einen Moment auf der Zeitleiste, um ihn abzuspielen, oder *Zurück zu live*.
 
-- **Qualität.** Die Angabe *Volle Qualität* oder *Reduzierte Qualität
-  (Tarif)* sagt Ihnen, welchen Stream Sie bekommen. Große Kacheln und die
-  geöffnete Kamera nutzen den Hauptstream; mittlere und kleine Kacheln nutzen
-  für alle den Substream; der Fernzugriff im Tarif Free nutzt ebenfalls den
-  Substream. Zu Hause im eigenen Netz bekommen Sie immer volle Qualität.
+- **Qualität.** Große Kacheln und die geöffnete Kamera nutzen den Hauptstream,
+  zu Hause und unterwegs; mittlere und kleine Kacheln nutzen den Substream.
 - **Weg.** Das Livebild kommt per WebRTC direkt vom Hive in Ihren Browser. Zu
   Hause baut die App die Verbindung direkt mit dem Hive auf; unterwegs reicht
   die Camhive-Cloud das Verbindungsangebot weiter. Sitzen beide Seiten hinter
@@ -40,8 +39,10 @@ einen Moment auf der Zeitleiste, um ihn abzuspielen, oder *Zurück zu live*.
   Kamera, die auf dem Hive offline ist, wird als offline angezeigt, statt sich
   endlos zu drehen.
 - **Sitzung beendet.** Ihr Tarif erlaubt eine bestimmte Anzahl gleichzeitiger
-  Fernsitzungen. Verdrängt eine neuere Anmeldung Sie, meldet die Seite das;
-  schließen Sie das andere Gerät oder wechseln Sie den Tarif.
+  Fernsitzungen. Belegen andere Geräte alle davon, meldet die Seite das. Laden
+  Sie sie neu, um hier weiterzumachen, oder schließen Sie ein anderes Gerät:
+  Dann kommt die Seite innerhalb einer Viertelstunde von selbst zurück. Ein
+  Gerät des Besitzers zu Hause läuft auch ohne Sitzung weiter.
 - **Ton.** Eine Kamera, die Ton aufnimmt (*Ton aufnehmen* im Formular
   *Bearbeiten* der Kamera, nur Besitzer) und ein Mikrofon hat, bekommt auf
   ihrer Kachel eine Lautsprecher-Schaltfläche neben Vollbild, sodass sie auch
@@ -67,8 +68,6 @@ wenn mit **Aufnahmen** geöffnet), und die Zeitleiste darunter zeigt heute.
    heute, in der Zeitzone Ihres Browsers; Tage mit Aufnahmen sind
    hervorgehoben, die anderen lassen sich nicht wählen. Ein früherer Tag
    öffnet dessen Aufnahmen. *Stream* wechselt zwischen Haupt- und Substream.
-   Unterwegs mit einem Tarif mit reduzierter Fernqualität nutzen Zeitleiste
-   und Wiedergabe immer die Aufnahmen des Substreams.
    Die Wiedergabe startet stumm. *Ton aus*/*Ton an* spielt bei Kameras, die
    Ton aufnehmen, den aufgezeichneten Ton zum Bild; er wird nur geladen,
    solange der Ton an ist (etwa 1 MB pro Minute). Exporte behalten den Ton
@@ -98,7 +97,9 @@ wenn mit **Aufnahmen** geöffnet), und die Zeitleiste darunter zeigt heute.
    das Neueste zuerst: Bewegung mit ihrer Dauer, Speicher knapp und
    Statuswechsel der Kamera. Klicken Sie auf eines, um die Aufnahme ab diesem
    Moment abzuspielen. Bewegung, die noch andauert, ist mit *läuft noch*
-   markiert.
+   markiert. Bei einem Hive, der
+   [Personen erkennt](person-detection.md#was-die-app-zeigt), hat Bewegung mit
+   einer Person eine Markierung und ein Bild, und *Personen* zeigt nur diese.
 
 ### Bewegung
 
@@ -139,8 +140,8 @@ Besitzer und Bediener können aus der geöffneten Kamera einen Clip schneiden.
 Springen Sie zum Anfang, wählen Sie *Ab hier exportieren*, geben Sie die Länge
 in Minuten ein und starten Sie. Der Hive schreibt ein MP4 des gewählten Streams
 ohne Neukodierung und listet es unter dem Player; laden Sie es dort herunter.
-Die maximale Länge hängt vom Tarif des Besitzers ab: 5 Minuten bei Free, 60 bei
-Plus, unbegrenzt bei Pro. Der lokale Export im eigenen Netz ist nie durch den
+Unterwegs hängt die maximale Länge vom Tarif des Besitzers ab: 60 Minuten bei
+Free, unbegrenzt für Supporter. Der Export im eigenen Netz ist nie durch den
 Tarif begrenzt.
 
 Die Liste der Exporte gilt pro Nutzer und übersteht einen Neustart des Hives.
@@ -159,7 +160,7 @@ die ältesten vollständigen Segmente. Die Aufnahme stoppt nie wegen der
 Aufbewahrung; lässt sich die Festplatte nicht freiräumen, meldet der Hive
 "Speicher knapp" und macht weiter; die Zeitleiste jeder Kamera zeigt, wann es
 begann und, sobald wieder Platz ist, wann es endete.
-Ein Wechsel in einen kleineren Tarif löscht nie etwas.
+Das Ende eines Tarifs löscht nie etwas.
 
 ### Wie lange die Festplatte reicht
 
@@ -317,8 +318,9 @@ braucht es Hive-Version 0.1.7 oder neuer).
   MP4-Dateien heruntergeladen, solange das Archiv entsperrt ist.
 - **Was eine gestohlene Festplatte noch zeigt:** die letzten Minuten jeder
   Kamera, die noch nicht verschlüsselt waren, wann und wie viel jede Kamera
-  aufgenommen hat (nicht was) und die Ereignisse. Solange das Archiv entsperrt
-  ist, liegt der Schlüssel im Arbeitsspeicher des Hives: Ein Computer, der in
+  aufgenommen hat (nicht was) und die Ereignisse, auch dass eine Person erkannt
+  wurde, aber nicht deren Bild. Solange das Archiv entsperrt ist, liegt der
+  Schlüssel im Arbeitsspeicher des Hives: Ein Computer, der in
   den Ruhezustand geht oder Arbeitsspeicher auf die Festplatte auslagert, kann
   ihn dorthin schreiben. Unter Windows können ihn auch Absturzabbilder
   enthalten, die ein Administrator eingeschaltet hat.

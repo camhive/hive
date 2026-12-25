@@ -1,0 +1,70 @@
+camhive-detect: an incomplete H.265 picture is an error.
+
+FFmpeg's H.264 decoder notices slices that are missing or cut short and
+marks the picture; its H.265 decoder returns such a picture as if it were
+whole, with whatever the buffer held in the gaps. The detector must not
+judge that (ADR-0025, decision 7, "Damaged keyframes"). This counts the
+CTBs that slices decode and refuses a picture whose slices do not add up to
+it, or a slice that runs past its data. For one thread; the sidecar's
+FFmpeg is built without threads.
+
+FFmpeg is LGPL-2.1-or-later, and so is this change.
+
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -2790,6 +2790,7 @@
+     int x_ctb       = 0;
+     int y_ctb       = 0;
+     int ctb_addr_ts = pps->ctb_addr_rs_to_ts[s->sh.slice_ctb_addr_rs];
++    const int first_ctb = ctb_addr_ts;
+     int ret;
+ 
+     while (more_data && ctb_addr_ts < sps->ctb_size) {
+@@ -2828,6 +2829,14 @@
+         y_ctb + ctb_size >= sps->height)
+         ff_hevc_hls_filter(lc, l, pps, x_ctb, y_ctb, ctb_size);
+ 
++    /* camhive-detect, 2026-12: past the end of a cut slice CABAC reads zeros,
++     * which never decode as the end of the slice. */
++    if (more_data) {
++        av_log(s->avctx, AV_LOG_ERROR, "Slice without an end\n");
++        return AVERROR_INVALIDDATA;
++    }
++    s->missing_ctbs -= ctb_addr_ts - first_ctb;
++
+     return ctb_addr_ts;
+ }
+ 
+@@ -3416,6 +3425,8 @@
+         return AVERROR_INVALIDDATA;
+     }
+ 
++    s->missing_ctbs = sps->ctb_size;
++
+     av_refstruct_replace(&s->pps, pps);
+     if (l->sps != sps) {
+         const HEVCSPS *sps_base = s->layers[0].sps;
+@@ -3712,6 +3723,11 @@
+             return ret;
+         }
+     } else {
++        /* camhive-detect, 2026-12: a picture with a missing slice is an error. */
++        if (s->missing_ctbs) {
++            av_log(s->avctx, AV_LOG_ERROR, "%d CTBs missing\n", s->missing_ctbs);
++            return AVERROR_INVALIDDATA;
++        }
+         if (s->avctx->err_recognition & AV_EF_CRCCHECK &&
+             s->sei.picture_hash.is_md5) {
+             ret = verify_md5(s, out->f);
+--- a/libavcodec/hevc/hevcdec.h
++++ b/libavcodec/hevc/hevcdec.h
+@@ -508,6 +508,9 @@
+     /** 1 if the independent slice segment header was successfully parsed */
+     uint8_t slice_initialized;
+ 
++    /** CTBs of the current picture that no slice has decoded (camhive-detect, 2026-12) */
++    int missing_ctbs;
++
+     struct AVContainerFifo *output_fifo;
+ 
+     HEVCParamSets ps;

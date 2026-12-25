@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { DAY_MS, MIN_SPAN, ZOOM_LEVELS, clock, clockSeconds, dayStart, ticks, zoomAround, zoomWindow, type ActivityPoint, type TimelineMark } from "@/lib/archive";
+import { DAY_MS, MIN_SPAN, ZOOM_LEVELS, clock, clockSeconds, dayStart, ticks, withRoom, zoomAround, zoomWindow, type ActivityPoint, type TimelineMark } from "@/lib/archive";
+import { PersonIcon } from "@/components/PersonEvent";
 
 type Props = {
   day: string;
   ranges: Array<[number, number]>;
-  /** Motion spans, storage.low and status instants (ADR-0020). */
+  /** Motion spans, storage.low and status instants (ADR-0020), persons with their motion (ADR-0025). */
   events: TimelineMark[];
   position: Date | null;
   onSeek: (at: Date) => void;
@@ -31,6 +32,9 @@ type Gesture = {
 
 /** Pixels a pointer moves before a press becomes a drag. */
 const DRAG_SLOP = 4;
+
+/** Pixels from one person's sign to the next: its width and a gap. */
+const PERSON_PX = 18;
 
 /**
  * One day of footage as a ruler: recorded spans, activity waves, events, the
@@ -217,12 +221,15 @@ export function Timeline({ day, ranges, events, position, onSeek, activity, focu
           </div>
         )}
         {/* events */}
-        {events.filter((e) => visible(e.at, e.end ?? e.at)).map((e) => {
+        {withRoom(events, width ? (PERSON_PX * (to - from)) / width : 0).filter((e) => visible(e.at, e.end ?? e.at)).map((e) => {
           const title = `${clock(new Date(e.at))} ${t(eventLabel(e.kind))}`;
           if (e.kind === "motion") { // a band under the footage, as long as the motion lasted
             const a = Math.max(e.at, from);
             const b = Math.min(e.end ?? e.at, to);
             return <span key={e.id} className="absolute bottom-5 h-2 rounded-sm" style={{ left: pct(a), width: `max(2px, calc(${pct(b)} - ${pct(a)}))`, background: "var(--danger)" }} data-testid="event" data-kind={e.kind} title={title} />;
+          }
+          if (e.person) { // on its motion's band, where the person was first seen
+            return <span key={e.id} className="absolute bottom-5 -translate-x-1/2 rounded-full p-0.5" style={{ left: pct(e.at), background: "var(--card)", color: "var(--fg)" }} data-testid="event" data-kind={e.kind} title={title}><PersonIcon size={12} /></span>;
           }
           if (e.kind === "storage.low" || e.kind === "disk.failing" || e.kind === "disk.failed") { // the whole hive: a line across the bar where it began
             return <span key={e.id} className="absolute top-0 bottom-5 w-0.5" style={{ left: pct(Math.max(e.at, from)), background: "var(--danger)", opacity: 0.7 }} data-testid="event" data-kind={e.kind} title={title} />;

@@ -166,9 +166,9 @@ func TestStoredEventsReachTheCloudWithTheirIDAndMotionOnlyAtItsStart(t *testing.
 	began := time.Date(2026, 11, 16, 11, 59, 58, 0, time.UTC)
 	ag.EmitEvent(store.Event{ID: 41, Camera: "a", Kind: "camera.offline", At: began, End: began})
 	motion := store.Event{ID: 42, Camera: "b", Kind: "motion", At: began, Data: json.RawMessage(`{"source":"frames"}`)}
-	ag.PromptStart(motion)
+	ag.PromptStart(motion, false)
 	motion.End = began.Add(20 * time.Second)
-	ag.PromptStart(motion) // the end of the episode is not sent
+	ag.PromptStart(motion, false) // the end of the episode is not sent
 	low := store.Event{ID: 43, Kind: "storage.low", At: began, Data: json.RawMessage(`{"free_bytes":1}`)}
 	ag.EmitStart(low)
 	low.End = began.Add(time.Hour)
@@ -212,7 +212,7 @@ func TestACameraEventCarriesTheCamerasName(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go ag.Run(ctx, l.emit, time.Hour)
-	ag.PromptStart(store.Event{ID: 1, Camera: string(cam.ID), Kind: "motion", At: time.Now()})
+	ag.PromptStart(store.Event{ID: 1, Camera: string(cam.ID), Kind: "motion", At: time.Now()}, false)
 	ag.EmitEvent(store.Event{ID: 2, Camera: "gone", Kind: "camera.offline", At: time.Now()})
 	waitNames(t, l, 2)
 	var withName, without map[string]any

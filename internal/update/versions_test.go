@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -142,5 +143,28 @@ func TestHalfAddedVersionIsIgnoredAndRedone(t *testing.T) {
 	}
 	if err := s.Add(v(t, "0.1.8"), t.TempDir()); err == nil || s.Has(v(t, "0.1.8")) {
 		t.Fatal("a bundle without its files was added")
+	}
+}
+
+// The detector's copies follow the store (#220): what is stored whole, by
+// name.
+func TestStoredNamesTheVersionsThatAreThere(t *testing.T) {
+	s := update.OpenVersions(t.TempDir())
+	if got, err := s.Stored(); err != nil || len(got) != 0 {
+		t.Fatalf("no store yet: %v, %v", got, err)
+	}
+	for _, name := range []string{"0.1.13", "0.1.14-rc.1"} {
+		if err := s.Add(v(t, name), bundleDir(t, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Dir(filepath.Dir(s.File(v(t, "0.1.13"), "hive")))
+	for _, d := range []string{"0.1.15.partial", "0.1.16", "notes"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.Stored(); err != nil || !slices.Equal(got, []string{"0.1.13", "0.1.14-rc.1"}) {
+		t.Fatalf("%v, %v", got, err)
 	}
 }

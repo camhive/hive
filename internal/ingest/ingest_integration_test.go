@@ -78,7 +78,7 @@ func TestIngestWithRealEngineRecordsRecoversAndStops(t *testing.T) {
 	ing := ingest.New(st.Cameras(), eng, ingest.Options{Interval: time.Hour, RestartBackoff: 200 * time.Millisecond, Logger: log})
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	go func() { _ = ing.Run(runCtx) }()
+	go ing.Run(runCtx)
 
 	camID, main := video.CameraID(cam.ID), video.Main
 	ready := func() bool {

@@ -50,12 +50,12 @@ function UpdateNowButton({ hive }: { hive: Hive }) {
 
 function UpdateNowRequest({ hive }: { hive: Hive }) {
   const { t } = useTranslation();
-  const { grant, access } = useGrant(hive);
+  const { grant, accessError } = useGrant(hive);
   const client = useHiveClient(hive, grant);
   const request = useMutation({ mutationFn: async () => { unwrapHive(await client!.POST("/v0/hive/updates/install")); } });
   const { isIdle, mutate } = request;
   useEffect(() => { if (client && isIdle) mutate(); }, [client, isIdle, mutate]);
-  const err = access.error ?? request.error;
+  const err = accessError ?? request.error;
   if (err) return <p role="alert" className="error mt-2">{errorMessage(t, err)}</p>;
   return <p role="status" className="mt-2">{request.isSuccess ? t("updates.requested") : "…"}</p>;
 }

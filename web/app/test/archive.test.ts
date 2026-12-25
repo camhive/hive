@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DAY_MS, MIN_SPAN, activityRuns, clock, clockSeconds, coverage, dayKey, dayStart, dayStrip, exportCapMinutes, nextRecorded, recordedAt, snapshotName, ticks, timeAt, timelineMarks, zoomAround, zoomWindow } from "../src/lib/archive";
+import { DAY_MS, MIN_SPAN, activityRuns, clock, clockSeconds, coverage, dayKey, dayStart, dayStrip, exportCapMinutes, nextRecorded, recordedAt, snapshotName, ticks, timeAt, timelineMarks, withPersons, withRoom, zoomAround, zoomWindow } from "../src/lib/archive";
 import { mimeFor, playPath } from "../src/lib/archivePlayer";
 
 const day = dayStart("2026-11-09");
@@ -138,5 +138,28 @@ describe("events on the timeline (ADR-0020)", () => {
       { id: 3, kind: "storage.low", at: Date.parse(at(9)), end: now, ongoing: true, source: undefined },
       { id: 4, kind: "camera.offline", at: Date.parse(at(10)), end: undefined, ongoing: false, source: undefined },
     ]);
+  });
+});
+
+describe("persons on the timeline (ADR-0025)", () => {
+  const motion = (id: number, m: number) => ({ id, kind: "motion" as const, camera: "cam_1", at: at(8, m), end: at(8, m + 1), data: {} });
+  const person = (id: number, m: number, episode: number) => ({ id, kind: "object.person" as const, camera: "cam_1", at: at(8, m), end: at(8, m + 1), data: { episode, class: "person", confidence: 0.5, box: [0, 0, 1, 1] } });
+  const joined = (events: Parameters<typeof timelineMarks>[0]) => withPersons(timelineMarks(events), events);
+
+  it("folds the motion a person was seen in into the person, and leaves the rest alone", () => {
+    const marks = joined([motion(1, 0), person(2, 1, 1), motion(3, 5), person(4, 9, 77)]);
+    expect(marks.map((m) => [m.id, m.person?.motion?.id])).toEqual([[2, 1], [3, undefined], [4, undefined]]);
+    expect(marks[2]!.person).toEqual({ motion: undefined, confidence: 0.5 }); // its motion is not among the marks
+  });
+
+  it("draws a motion once, also when two persons were seen in it", () => {
+    const marks = joined([motion(1, 0), person(2, 0, 1), person(3, 1, 1)]);
+    expect(withRoom(marks, 0).map((m) => m.id)).toEqual([1, 2, 3]);
+  });
+
+  it("thins the signs of persons to those with room, and keeps every motion", () => {
+    const marks = joined([motion(1, 0), person(2, 0, 1), motion(3, 1), person(4, 1, 3), motion(5, 5), person(6, 5, 5)]);
+    expect(withRoom(marks, 3 * 60_000).map((m) => m.id)).toEqual([1, 2, 3, 5, 6]);
+    expect(withRoom(marks, 0).map((m) => m.id)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 });

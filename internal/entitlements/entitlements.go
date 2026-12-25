@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"time"
 )
@@ -42,7 +44,7 @@ const (
 	ExportAPI           Key = "export.api"            // batch export over the API
 	NotifyChannels      Key = "notify.channels"       // basic | rich | all
 	NotifyDevices       Key = "notify.devices"        // push devices
-	AnalyticsLevel      Key = "analytics.level"       // motion | objects | full
+	AnalyticsLevel      Key = "analytics.level"       // motion | persons | objects | full
 	PTZEnabled          Key = "ptz.enabled"           // PTZ control
 	RetentionDaysMax    Key = "archive.retention_days_max"
 	UpdatesEarlyAccess  Key = "updates.early_access"
@@ -92,14 +94,14 @@ var registry = []Def{
 	{HivesMax, Int, I(1), nil, "active hives per account"},
 	{MembersMax, Int, I(0), nil, "additional account users besides the owner"},
 	{SharesMax, Int, I(0), nil, "people cameras can be shared with"},
-	{SessionsConcurrent, Int, I(1), nil, "live remote sessions per account and hive; a new one evicts the oldest"},
+	{SessionsConcurrent, Int, I(1), nil, "devices of an account using one hive remotely at once; one more evicts the least recently renewed"},
 	{RemoteQuality, Enum, S("sub"), []string{"sub", "full"}, "remote live quality"},
 	{ExportRemotePerDay, Int, I(5), nil, "remote exports per day"},
 	{ExportMaxMinutes, Int, I(5), nil, "longest remote export in minutes"},
 	{ExportAPI, Bool, B(false), nil, "batch export API"},
 	{NotifyChannels, Enum, S("basic"), []string{"basic", "rich", "all"}, "notification channels"},
 	{NotifyDevices, Int, I(1), nil, "push devices"},
-	{AnalyticsLevel, Enum, S("motion"), []string{"motion", "objects", "full"}, "analytics on the hive"},
+	{AnalyticsLevel, Enum, S("motion"), []string{"motion", "persons", "objects", "full"}, "analytics on the hive"},
 	{PTZEnabled, Bool, B(true), nil, "PTZ control"},
 	{RetentionDaysMax, Int, I(Unlimited), nil, "cap on archive retention"},
 	{UpdatesEarlyAccess, Bool, B(false), nil, "early-access update channel"},
@@ -315,6 +317,8 @@ func (s Set) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON reads {"key": value}; unknown keys and wrong types fail.
+// This is the strict reader for what people type in (admin API, seeds) and
+// for the license's `token`; DecodeOver is the tolerant one.
 func (s *Set) UnmarshalJSON(raw []byte) error {
 	var in map[string]any
 	if err := json.Unmarshal(raw, &in); err != nil {
@@ -322,21 +326,61 @@ func (s *Set) UnmarshalJSON(raw []byte) error {
 	}
 	out := Set{}
 	for k, v := range in {
-		d, ok := defs[Key(k)]
-		if !ok {
-			return fmt.Errorf("%w: %q", ErrUnknownKey, k)
-		}
-		val, ok := fromJSON(d, v)
-		if !ok {
-			return fmt.Errorf("%w: %s", ErrBadValue, k)
+		val, err := decode(Key(k), v)
+		if err != nil {
+			return err
 		}
 		out[Key(k)] = val
 	}
-	if err := out.Validate(); err != nil {
-		return err
-	}
 	*s = out
 	return nil
+}
+
+// Skipped is a key DecodeOver could not read: ErrUnknownKey for a key this
+// version does not have, ErrBadValue for a value it cannot read.
+type Skipped struct {
+	Key Key
+	Err error
+}
+
+// DecodeOver reads {"key": value} key by key over base: every key it can
+// read replaces the base's value, one it cannot read keeps it, and an
+// unknown one is ignored. The skipped keys are returned in key order; only
+// input that is no JSON object fails (ADR-0025, `token_ext`).
+func DecodeOver(raw []byte, base Set) (Set, []Skipped, error) {
+	var in map[string]any
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, nil, err
+	}
+	if in == nil {
+		return nil, nil, fmt.Errorf("%w: null instead of a set", ErrBadValue)
+	}
+	out := Set{}
+	maps.Copy(out, base)
+	var skipped []Skipped
+	for _, k := range slices.Sorted(maps.Keys(in)) {
+		val, err := decode(Key(k), in[k])
+		if err != nil {
+			skipped = append(skipped, Skipped{Key: Key(k), Err: err})
+			continue
+		}
+		out[Key(k)] = val
+	}
+	return out, skipped, nil
+}
+
+// decode reads one decoded JSON value as key k's. Its errors name the key
+// and the value cut short: they are logged, and neither is ours.
+func decode(k Key, v any) (Value, error) {
+	d, ok := defs[k]
+	if !ok {
+		return Value{}, fmt.Errorf("%w: %.40q", ErrUnknownKey, k)
+	}
+	val, ok := fromJSON(d, v)
+	if !ok || !fits(d, val) {
+		return Value{}, fmt.Errorf("%w: %s=%.40s", ErrBadValue, k, fmt.Sprint(v))
+	}
+	return val, nil
 }
 
 // fromJSON converts a decoded JSON scalar to a Value of d's type.

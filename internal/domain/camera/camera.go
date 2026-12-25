@@ -106,13 +106,39 @@ type Camera struct {
 	Sensitivity Sensitivity // #157: how readily motion detection reacts
 	Identity    Identity    // ADR-0017: what the camera is, learned by the Hive
 	Network     Network     // ADR-0017: local or routed; empty until known
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// ADR-0017, decision 10. LoginEpoch counts how often the owner has entered
+	// an address or a login since the Camera was added. DigestLogin: the camera
+	// has taken the present one with Digest, and gets it in clear no more. The
+	// store fills in both and takes neither from here, only LoginEntered: that
+	// the owner has just entered one, which it counts.
+	LoginEpoch   int
+	DigestLogin  bool
+	LoginEntered bool
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// ForgetDigest returns the Camera with an address or a login that the owner
+// has just entered: the device there may be asked anew how it takes a login.
+func (c Camera) ForgetDigest() Camera {
+	c.LoginEntered = true
+	c.DigestLogin = false
+	return c
 }
 
 // String implements fmt.Stringer without credentials.
 func (c Camera) String() string {
 	return fmt.Sprintf("camera %s %q %s %s enabled=%v", c.ID, c.Name, c.Source.Kind, c.Source.Address, c.Enabled)
+}
+
+// AnalysedStream is the Stream whose frame sizes tell motion (ADR-0020) and
+// whose keyframes the object detector sees (ADR-0025): the sub stream when
+// the camera has one, else the main stream.
+func (c Camera) AnalysedStream() Stream {
+	if c.Streams[Sub].URL != "" {
+		return Sub
+	}
+	return Main
 }
 
 // Patch lists fields Update may change; nil means unchanged.
@@ -200,6 +226,7 @@ func (c Camera) withFields(p Patch) Camera {
 		u.RecordAudio = *p.RecordAudio
 	}
 	if p.Credentials != nil {
+		u = u.ForgetDigest()
 		u.Credentials = *p.Credentials
 	}
 	if p.Retention != nil {

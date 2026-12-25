@@ -207,3 +207,47 @@ func TestTheWatcherPassesEachCamerasSensitivity(t *testing.T) {
 	w.Notify()
 	wait(camera.SensitivityHigh)
 }
+
+// A camera whose event service redirects is asked again and again at its own
+// address, and the login goes nowhere else (#236).
+func TestTheWatcherFollowsNoRedirect(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("another host was asked") }))
+	defer other.Close()
+	h, _ := camsim.ONVIFHandler(camsim.Config{Redirect: camsim.Redirect{Path: "/onvif/events_service", To: other.URL, Status: http.StatusTemporaryRedirect}})
+	asked := make(chan struct{}, 100)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/onvif/events_service" {
+			asked <- struct{}{}
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	cam, err := camera.New(camera.Spec{Name: "Gate", Source: camera.Source{Kind: camera.SourceONVIF, Address: srv.URL + "/onvif/device_service"},
+		Credentials: camera.Credentials{Username: "admin", Password: "pw"}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "hive.db"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Cameras().Put(t.Context(), cam); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		motion.NewWatcher(st.Cameras(), motion.NewHub(st.Events(), motion.Options{}), motion.WatchOptions{MinBackoff: 10 * time.Millisecond}).Run(ctx)
+	}()
+	for range 3 {
+		select {
+		case <-asked:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the camera was not asked again")
+		}
+	}
+	cancel()
+	<-done
+}

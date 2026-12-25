@@ -70,7 +70,7 @@ func TestIngestRecordsAudioOnlyWhenTheCameraAllowsItAndReconnects(t *testing.T) 
 	ing := ingest.New(st.Cameras(), eng, ingest.Options{Interval: time.Hour, Logger: log})
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	go func() { _ = ing.Run(runCtx) }()
+	go ing.Run(runCtx)
 
 	camID := video.CameraID(cam.ID)
 	tracks := func() []string {

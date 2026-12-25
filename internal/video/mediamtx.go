@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/camhive/hive/internal/pull"
@@ -37,6 +38,8 @@ type MediaMTXConfig struct {
 	WorkDir         string // generated config and logs; temp dir when empty
 	Binary          string // mediamtx executable; looked up in PATH when empty
 	ICEServers      []ICEServer
+	StartLimit      time.Duration // how long a started engine may take to open its API before it is ended; default startLimit
+	StopGrace       time.Duration // how long a stopped engine may take to close its segments before it is killed; default stopGrace
 }
 
 // ICEServer is a STUN or TURN server handed to WebRTC peers so that live
@@ -65,6 +68,12 @@ func (c *MediaMTXConfig) applyDefaults() {
 	}
 	if c.SegmentDuration == 0 {
 		c.SegmentDuration = 10 * time.Minute
+	}
+	if c.StartLimit == 0 {
+		c.StartLimit = startLimit
+	}
+	if c.StopGrace == 0 {
+		c.StopGrace = stopGrace
 	}
 }
 
@@ -248,17 +257,23 @@ type MediaMTX struct {
 	log    *slog.Logger
 	client *http.Client
 
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	cancel context.CancelFunc
-	exited chan struct{} // closed when the current process has exited
-	pub    publisher     // this start's loopback RTSP credentials
+	life sync.Mutex // one Start or Stop at a time; taken before mu
+	mu   sync.Mutex
+	proc *process  // the engine that takes calls; nil before Start and once Stop has begun
+	last *process  // the one started last, for Exited
+	pub  publisher // this start's loopback RTSP credentials
 
 	pullsMu sync.Mutex
 	pulls   map[string]*pullHandle // by path name
 
-	frames FrameSink // nil: frames are not reported
+	frames   FrameSink     // nil: frames are not reported
+	leftover func(pid int) // hears of an ended leftover
+	logins   Logins        // nil: nothing is remembered
 }
+
+// Logins tells how a camera has taken the Camera's login so far, and takes
+// note when it does so with Digest (ADR-0017, decision 10).
+type Logins func(cam CameraID) (pull.Login, error)
 
 // FrameSink receives the frames of analysed Sources (ADR-0020). It is called
 // on the packet path and must not block.
@@ -266,9 +281,12 @@ type FrameSink func(cam CameraID, s Stream, f Frame)
 
 // pullHandle is one running camera pull (internal/pull).
 type pullHandle struct {
-	src    Source
-	cancel context.CancelFunc
-	done   chan struct{}
+	src       Source
+	keyframes *pull.Ring                   // of an analysed Source; nil otherwise
+	failure   atomic.Pointer[pull.Failure] // of the last attempt; nil while video flows
+	inClear   atomic.Bool                  // how the camera took the login last
+	cancel    context.CancelFunc
+	done      chan struct{}
 }
 
 func (h *pullHandle) stop() {
@@ -285,6 +303,13 @@ func WithLogger(l *slog.Logger) Option { return func(m *MediaMTX) { m.log = l } 
 // WithFrames reports the frames of every Source marked Analyse to sink.
 func WithFrames(sink FrameSink) Option { return func(m *MediaMTX) { m.frames = sink } }
 
+// WithLeftover tells f of each engine of an earlier Hive of the same data
+// directory that Start found running and ended.
+func WithLeftover(f func(pid int)) Option { return func(m *MediaMTX) { m.leftover = f } }
+
+// WithLogins asks l before each session with a camera.
+func WithLogins(l Logins) Option { return func(m *MediaMTX) { m.logins = l } }
+
 // NewMediaMTX validates cfg, applies defaults and locates the binary.
 func NewMediaMTX(cfg MediaMTXConfig, opts ...Option) (*MediaMTX, error) {
 	cfg.applyDefaults()
@@ -300,19 +325,25 @@ func NewMediaMTX(cfg MediaMTXConfig, opts ...Option) (*MediaMTX, error) {
 	} else if _, err := os.Stat(cfg.Binary); err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrMissingTool, cfg.Binary, err)
 	}
-	m := &MediaMTX{MediaMTXConfig: cfg, log: slog.New(slog.DiscardHandler), client: &http.Client{Timeout: 5 * time.Second}, pulls: map[string]*pullHandle{}}
+	m := &MediaMTX{MediaMTXConfig: cfg, log: slog.New(slog.DiscardHandler), client: &http.Client{Timeout: 5 * time.Second}, pulls: map[string]*pullHandle{},
+		leftover: func(int) {}}
 	for _, o := range opts {
 		o(m)
 	}
 	return m, nil
 }
 
-// Start implements Engine.
+// Start implements Engine. When it fails, no engine is left.
 func (m *MediaMTX) Start(ctx context.Context) error {
-	m.mu.Lock()
+	m.life.Lock()
+	defer m.life.Unlock()
+	m.mu.Lock() // calls to the engine wait for its start
 	defer m.mu.Unlock()
-	if m.cmd != nil {
+	if m.proc != nil {
 		return nil
+	}
+	if err := m.clearTheWay(ctx); err != nil {
+		return err
 	}
 	confPath, pub, err := m.writeConfig()
 	if err != nil {
@@ -322,34 +353,50 @@ func (m *MediaMTX) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-
-	runCtx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(runCtx, m.Binary, confPath) //nolint:gosec // binary from validated config
-	cmd.Dir = m.WorkDir
-	cmd.Stdout, cmd.Stderr = logFile, logFile
-	if err := cmd.Start(); err != nil {
-		cancel()
-		_ = logFile.Close()
+	defer func() { _ = logFile.Close() }() // the engine has its own
+	p, err := startProcess(m.Binary, confPath, m.WorkDir, logFile, m.StopGrace, m.log)
+	if err != nil {
 		return fmt.Errorf("video: start mediamtx: %w", err)
 	}
-	exited := make(chan struct{})
-	m.cmd, m.cancel, m.exited, m.pub = cmd, cancel, exited, pub
-	m.log.Info("mediamtx started", "pid", cmd.Process.Pid, "config", confPath)
-	go func() {
-		err := cmd.Wait()
-		_ = logFile.Close()
-		m.log.Info("mediamtx exited", "err", err)
-		close(exited)
-	}()
-
-	if err := waitTCP(ctx, net.JoinHostPort(m.Host, strconv.Itoa(m.APIPort))); err != nil {
-		// Do not leave it behind: it would hold the ports of the next start.
-		cancel()
-		_ = cmd.Process.Kill()
-		m.cmd, m.cancel = nil, nil
+	m.log.Info("mediamtx started", "pid", p.cmd.Process.Pid, "config", confPath)
+	m.last, m.pub = p, pub
+	if err := waitForAPI(ctx, net.JoinHostPort(m.Host, strconv.Itoa(m.APIPort)), p.exited, m.StartLimit); err != nil {
+		p.end() // it would hold the ports of the next start
 		return fmt.Errorf("video: mediamtx API did not come up: %w", err)
 	}
+	m.proc = p
 	return nil
+}
+
+// configPath is the engine's configuration in the work directory.
+func (m *MediaMTX) configPath() string { return filepath.Join(m.WorkDir, "mediamtx.yml") }
+
+// clearTheWay ends what an earlier Hive left running and makes sure that the
+// ports are free: the engine would end at once without them, and the Hive
+// would talk to whoever holds them.
+func (m *MediaMTX) clearTheWay(ctx context.Context) error {
+	if m.WorkDir != "" { // before writeConfig: a leftover would load the new file
+		if err := m.endLeftovers(ctx, m.configPath()); err != nil {
+			return err
+		}
+	}
+	lc := net.ListenConfig{}
+	for _, port := range []int{m.APIPort, m.WebRTCPort} {
+		ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort(m.Host, strconv.Itoa(port)))
+		if err != nil {
+			return errNotFree(port, "tcp", err)
+		}
+		_ = ln.Close()
+	}
+	udp, err := lc.ListenPacket(ctx, "udp", ":"+strconv.Itoa(m.WebRTCUDPPort))
+	if err != nil {
+		return errNotFree(m.WebRTCUDPPort, "udp", err)
+	}
+	return udp.Close()
+}
+
+func errNotFree(port int, network string, err error) error {
+	return fmt.Errorf("video: port %d/%s is not free: %w", port, network, err)
 }
 
 // writeConfig prepares the work and archive directories and writes this
@@ -371,7 +418,7 @@ func (m *MediaMTX) writeConfig() (string, publisher, error) {
 	if err != nil {
 		return "", publisher{}, err
 	}
-	confPath := filepath.Join(m.WorkDir, "mediamtx.yml")
+	confPath := m.configPath()
 	return confPath, pub, os.WriteFile(confPath, []byte(m.baseYAML(pub)), 0o600)
 }
 
@@ -380,38 +427,38 @@ func (m *MediaMTX) writeConfig() (string, publisher, error) {
 func (m *MediaMTX) Exited() <-chan struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.exited == nil {
+	if m.last == nil {
 		closed := make(chan struct{})
 		close(closed)
 		return closed
 	}
-	return m.exited
+	return m.last.exited
 }
 
 // PID returns the MediaMTX process id, or 0 when not running.
 func (m *MediaMTX) PID() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.cmd == nil || m.cmd.Process == nil {
+	if m.proc == nil {
 		return 0
 	}
-	return m.cmd.Process.Pid
+	return m.proc.cmd.Process.Pid
 }
 
 // Stop implements Engine: camera pulls end with the process; a restarted
-// engine gets its sources again through AddSource.
+// engine gets its sources again through AddSource. It returns once the
+// process is gone. Calls to the engine fail meanwhile and do not wait.
 func (m *MediaMTX) Stop() error {
-	m.stopPulls()
+	m.life.Lock()
+	defer m.life.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.cmd == nil {
-		return nil
+	p := m.proc
+	m.proc = nil
+	m.mu.Unlock()
+	m.stopPulls()
+	if p != nil {
+		p.end()
 	}
-	m.cancel()
-	if m.cmd.Process != nil {
-		_ = m.cmd.Process.Kill()
-	}
-	m.cmd, m.cancel = nil, nil
 	return nil
 }
 
@@ -457,20 +504,52 @@ func (m *MediaMTX) startPull(name string, src Source) {
 
 	m.pullsMu.Lock()
 	defer m.pullsMu.Unlock()
+	var ring *pull.Ring
 	if h, ok := m.pulls[name]; ok {
 		if h.src == src {
 			return
 		}
 		h.stop()
+		ring = h.keyframes // an episode may be reading it
+	}
+	switch {
+	case !src.Analyse:
+		ring = nil
+	case ring == nil:
+		ring = pull.NewRing()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &pullHandle{src: src, cancel: cancel, done: make(chan struct{})}
+	h := &pullHandle{src: src, keyframes: ring, cancel: cancel, done: make(chan struct{})}
 	m.pulls[name] = h
 	go func() {
 		defer close(h.done)
-		pull.Run(ctx, pull.Config{Source: src.URL, Target: target, Audio: src.Audio, OnFrame: m.frameFunc(src),
-			Logger: m.log.With("camera", src.Camera, "stream", src.Stream)})
+		pull.Run(ctx, pull.Config{Source: src.URL, Target: target, Audio: src.Audio, OnFrame: m.frameFunc(src), Keyframes: ring,
+			OnFailure: h.failure.Store, Login: m.login(src.Camera), OnLogin: h.inClear.Store, Logger: m.log.With("camera", src.Camera, "stream", src.Stream)})
 	}()
+}
+
+// login is what a pull asks of Logins; nil without.
+func (m *MediaMTX) login(cam CameraID) func() (pull.Login, error) {
+	if m.logins == nil {
+		return nil
+	}
+	return func() (pull.Login, error) { return m.logins(cam) }
+}
+
+// Keyframes returns the last keyframes of a Camera's analysed Stream
+// (ADR-0025), kept in memory, and which Stream that is; false when none of
+// its Streams is pulled for analysis. While the analysed Stream changes, two
+// of them may be pulled for a moment: it returns either one's, so ask again
+// for each episode.
+func (m *MediaMTX) Keyframes(cam CameraID) (*pull.Ring, Stream, bool) {
+	m.pullsMu.Lock()
+	defer m.pullsMu.Unlock()
+	for _, h := range m.pulls {
+		if h.src.Camera == cam && h.keyframes != nil {
+			return h.keyframes, h.src.Stream, true
+		}
+	}
+	return nil, "", false
 }
 
 // frameFunc forwards an analysed Source's frames to the sink; nil otherwise.
@@ -497,18 +576,20 @@ func (m *MediaMTX) stopPull(name string) bool {
 func (m *MediaMTX) stopPulls() {
 	m.pullsMu.Lock()
 	defer m.pullsMu.Unlock()
+	for _, h := range m.pulls {
+		h.cancel() // all at once: one that hangs costs its time once
+	}
 	for name, h := range m.pulls {
 		h.stop()
 		delete(m.pulls, name)
 	}
 }
 
-// pulling reports whether the Hive pulls a camera into the path.
-func (m *MediaMTX) pulling(name string) bool {
+// pullInto returns the pull that publishes to a path; nil when there is none.
+func (m *MediaMTX) pullInto(name string) *pullHandle {
 	m.pullsMu.Lock()
 	defer m.pullsMu.Unlock()
-	_, ok := m.pulls[name]
-	return ok
+	return m.pulls[name]
 }
 
 // RemoveSource implements Engine.
@@ -524,25 +605,31 @@ func (m *MediaMTX) RemoveSource(ctx context.Context, cam CameraID, s Stream) err
 	return nil
 }
 
-// Status implements Engine. A source whose camera is not publishing (yet)
-// has no engine path; it reports not ready, as an unreachable camera did
-// when the engine pulled it itself.
+// Status implements Engine. A source whose camera sends no video (yet) is
+// not ready, whether the engine lists its path or not, and says why.
 func (m *MediaMTX) Status(ctx context.Context, cam CameraID, s Stream) (Status, error) {
 	name := pathName(cam, s)
-	status, resp, err := m.api(ctx, http.MethodGet, "/v3/paths/get/"+name, nil)
+	code, resp, err := m.api(ctx, http.MethodGet, "/v3/paths/get/"+name, nil)
 	if err != nil {
 		return Status{}, err
 	}
-	if status == http.StatusNotFound {
-		if m.pulling(name) {
-			return Status{}, nil
-		}
+	h := m.pullInto(name)
+	var st Status
+	switch {
+	case code == http.StatusNotFound && h == nil:
 		return Status{}, ErrNotFound
-	}
-	if status != http.StatusOK {
+	case code == http.StatusNotFound:
+	case code != http.StatusOK:
 		return Status{}, fmt.Errorf("video: status: %s", resp)
+	default:
+		if st, err = parseStatus(resp); err != nil {
+			return Status{}, err
+		}
 	}
-	return parseStatus(resp)
+	if h != nil {
+		st.Failure, st.LoginInClear = h.failure.Load(), h.inClear.Load()
+	}
+	return st, nil
 }
 
 // Segments implements Engine.
@@ -624,7 +711,7 @@ func (m *MediaMTX) pathNames() []string {
 
 func (m *MediaMTX) api(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
 	m.mu.Lock()
-	running := m.cmd != nil
+	running := m.proc != nil
 	m.mu.Unlock()
 	if !running {
 		return 0, nil, ErrNotReady
@@ -646,7 +733,14 @@ func (m *MediaMTX) api(ctx context.Context, method, path string, body []byte) (i
 	return resp.StatusCode, b, err
 }
 
-func waitTCP(ctx context.Context, addr string) error {
+// errEnded is an engine that ended before its API answered.
+var errEnded = errors.New("it ended at once; engine/mediamtx.log says why")
+
+// waitForAPI returns once addr takes connections, limit is over, ctx ends or
+// exited closes.
+func waitForAPI(ctx context.Context, addr string, exited <-chan struct{}, limit time.Duration) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, limit, fmt.Errorf("not within %v; engine/mediamtx.log may say why", limit))
+	defer cancel()
 	d := net.Dialer{Timeout: 500 * time.Millisecond}
 	for {
 		conn, err := d.DialContext(ctx, "tcp", addr)
@@ -656,7 +750,9 @@ func waitTCP(ctx context.Context, addr string) error {
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return context.Cause(ctx)
+		case <-exited:
+			return errEnded
 		case <-time.After(200 * time.Millisecond):
 		}
 	}

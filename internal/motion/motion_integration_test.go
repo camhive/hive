@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/camhive/hive/internal/domain/camera"
 	"github.com/camhive/hive/internal/ingest"
 	"github.com/camhive/hive/internal/motion"
+	"github.com/camhive/hive/internal/pull"
 	"github.com/camhive/hive/internal/store"
 	"github.com/camhive/hive/internal/testports"
 	"github.com/camhive/hive/internal/video"
@@ -67,8 +69,11 @@ func TestACrossingObjectOnCamsimBecomesAMotionEvent(t *testing.T) {
 	cfg := motion.Defaults()
 	cfg.Hold = 3 * time.Second
 	ended := make(chan store.Event, 4)
+	began := make(chan store.Event, 4)
 	hub := motion.NewHub(st.Events(), motion.Options{Config: cfg, Logger: log, Observe: func(e store.Event) {
-		if !e.End.IsZero() {
+		if e.End.IsZero() {
+			began <- e
+		} else {
 			ended <- e
 		}
 	}})
@@ -95,7 +100,15 @@ func TestACrossingObjectOnCamsimBecomesAMotionEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() {
-		_ = ingest.New(st.Cameras(), eng, ingest.Options{Interval: time.Hour, Logger: log}).Run(runCtx)
+		ingest.New(st.Cameras(), eng, ingest.Options{Interval: time.Hour, Logger: log}).Run(runCtx)
+	}()
+
+	pictures := make(chan pull.Keyframe, 32)
+	go func() { // what the detector client will do (ADR-0025)
+		e := <-began
+		if ring, _, ok := eng.Keyframes(video.CameraID(e.Camera)); ok {
+			ring.Serve(runCtx, e.At, taker(pictures))
+		}
 	}()
 
 	var e store.Event
@@ -119,5 +132,26 @@ func TestACrossingObjectOnCamsimBecomesAMotionEvent(t *testing.T) {
 	if len(rows) != 1 || json.Unmarshal(rows[0].Data, &data) != nil || data.Source != string(motion.SourceFrames) {
 		t.Fatalf("want one stored motion event from frames, got %+v", rows)
 	}
+	checkEpisode(t, e, pictures)
 	t.Logf("motion %v → %v (%v); dropped frames %d", e.At.Sub(started), e.End.Sub(started), e.End.Sub(e.At), hub.Dropped())
+}
+
+// taker is a pull.Consumer that passes on what it is given.
+type taker chan pull.Keyframe
+
+func (c taker) Take(_ context.Context, k pull.Keyframe) bool { c <- k; return false }
+
+// checkEpisode: the episode was confirmed about 2 s after its start, and
+// camsim sends a keyframe every 2 s, so the first one given is from before
+// the start, and new ones followed while the object moved.
+func checkEpisode(t *testing.T, e store.Event, pictures <-chan pull.Keyframe) {
+	t.Helper()
+	var at []time.Duration
+	for len(pictures) > 0 {
+		at = append(at, (<-pictures).At.Sub(e.At))
+	}
+	if len(at) < 3 || at[0] >= 0 || at[0] < -3*time.Second || !slices.IsSorted(at) {
+		t.Fatalf("keyframes at %v from the start of the motion", at)
+	}
+	t.Logf("keyframes at %v from the start of the motion", at)
 }

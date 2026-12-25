@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"filippo.io/age"
+
 	"github.com/camhive/hive/internal/store"
 )
 
@@ -41,7 +43,11 @@ type Segment struct {
 // (ADR-0019) has SealedExt appended.
 const fileNameLayout = "2006-01-02_15-04-05"
 
-var fileNameRE = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{6}(_(Z|[+-]\d{4}))?\.mp4(\.age)?$`)
+// fileTimeRE is the timestamp a segment's name starts with; a thumbnail's
+// name repeats its segment's (thumbnail.go).
+const fileTimeRE = `\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{6}(?:_(?:Z|[+-]\d{4}))?`
+
+var fileNameRE = regexp.MustCompile(`^` + fileTimeRE + `\.mp4(\.age)?$`)
 
 // ParsePath interprets ARCHIVE/<camera>/<stream>/<timestamp>.mp4[.age] and
 // ARCHIVE/<camera>/<stream>/<YYYY-MM-DD>/<timestamp>.mp4[.age] (a day
@@ -131,8 +137,9 @@ const AnalysisVersion = 2
 // turns (mu): they rewrite rows from the files, and a row Seal points at a
 // sealed file must not be overwritten by a reconcile that listed the plain
 // one. A segment's file changes place (filed, sealed) or goes (deleted)
-// only under place, which is never held across reading a file: a deletion
-// waits for a rename, never for a reconcile reading a slow disk.
+// only under place, which is never held across reading a segment: a deletion
+// waits for a rename, never for a reconcile reading a slow disk. Thumbnails
+// (at most MaxThumbnail) are written, sealed and deleted under it as well.
 type Index struct {
 	repo    *store.Segments
 	log     *slog.Logger
@@ -141,6 +148,10 @@ type Index struct {
 	filing  time.Duration // Run files closed segments once it has run this long; < 0: never
 	readDir func(string) ([]os.DirEntry, error)
 	now     func() time.Time
+	// recipient is what thumbnails are sealed to; nil while encryption is off.
+	recipient func() (age.Recipient, error)
+	// foundDuring runs between finding a thumbnail's segment and writing it (tests).
+	foundDuring func()
 	// sealedDuring runs between writing a seal and putting it in place (tests).
 	sealedDuring func()
 
@@ -152,9 +163,11 @@ type Index struct {
 	sealMu   sync.Mutex
 	sealed   map[string]time.Time // under sealMu: day directories the last Seal left without a plain segment
 	sealFull time.Time            // under sealMu: when the last Seal that read every day directory began
+	foreign  map[string]bool      // under sealMu: files named like thumbnails that are none, already logged, by path
 
-	strayMu sync.Mutex       // never held across I/O
-	strays  map[string]stray // under strayMu: second copies of segments, not indexed, by path
+	strayMu sync.Mutex               // never held across I/O
+	strays  map[string]stray         // under strayMu: second copies of segments, not indexed, by path
+	orphans map[string]thumbnailFile // under strayMu: thumbnails without their segment, and temp files, by path
 
 	fileAgain bool      // Run's own: the last File left a segment to file, or failed
 	filedAt   time.Time // Run's own: when File last ran
@@ -169,7 +182,8 @@ const FullEvery = time.Hour
 
 // NewIndex creates an Index backed by s.
 func NewIndex(s *store.Store, opts ...Option) *Index {
-	idx := &Index{repo: s.Segments(), log: slog.New(slog.DiscardHandler), open: OpenPlain, failed: func(error) {}, filing: -1, readDir: os.ReadDir, now: time.Now, fileAgain: true, sealedDuring: func() {}}
+	idx := &Index{repo: s.Segments(), log: slog.New(slog.DiscardHandler), open: OpenPlain, failed: func(error) {}, filing: -1, readDir: os.ReadDir, now: time.Now, fileAgain: true, sealedDuring: func() {}, foundDuring: func() {},
+		recipient: func() (age.Recipient, error) { return nil, nil }}
 	for _, o := range opts {
 		o(idx)
 	}
@@ -189,6 +203,13 @@ func WithFailed(fn func(error)) Option { return func(i *Index) { i.failed = fn }
 // WithOpener sets how segment files are read to fill rows; the default
 // reads plain files only. The hive passes the archive key's (ADR-0019).
 func WithOpener(open SegmentOpener) Option { return func(i *Index) { i.open = open } }
+
+// WithRecipient sets where PutThumbnail learns the archive key's public
+// half: nil while encryption is off, an error while it is on but the key
+// is not known. The default is no encryption.
+func WithRecipient(to func() (age.Recipient, error)) Option {
+	return func(i *Index) { i.recipient = to }
+}
 
 // WithFiling makes Run file closed segments into their day directories
 // (File) after every reconcile, once it has run for after: a version the
@@ -298,8 +319,10 @@ func (i *Index) Run(ctx context.Context, root string, interval time.Duration) {
 func (i *Index) pass(ctx context.Context, root string, began time.Time) {
 	rep, err := i.Refresh(ctx, root)
 	if err != nil {
-		i.log.Warn("archive reconcile", "err", err)
-		i.failed(err)
+		if ctx.Err() == nil { // else it is the hive's own stop
+			i.log.Warn("archive reconcile", "err", err)
+			i.failed(err)
+		}
 		return
 	}
 	if rep.Added+rep.Updated+rep.Removed > 0 {
@@ -375,7 +398,8 @@ func (i *Index) reconcile(ctx context.Context, root string, scoped bool) (Report
 		unchanged = i.unchangedSince(existing)
 	}
 	t, scanErr := i.readTree(root, unchanged)
-	found, left := oneEachLeft(t.found(existing))
+	all := t.found(existing)
+	found, left := oneEachLeft(all)
 	markIncomplete(found)
 	if err := refused(root, scanErr, len(found), len(existing)); err != nil || scanErr != nil {
 		return Report{}, err
@@ -386,6 +410,7 @@ func (i *Index) reconcile(ctx context.Context, root string, scoped bool) (Report
 	}
 	i.days = daysWithout(t, nil, began) // only after success: a failed pass reads again what changed
 	i.noteStrays(t, left)
+	i.noteOrphans(t, all)
 	if unchanged == nil {
 		i.full = began
 	}

@@ -12,7 +12,8 @@ Cloud (Konto, Hives, Freigaben):
 | Bitte zuerst die E-Mail bestätigen | Code noch nicht eingegeben | Den Code aus der E-Mail auf der Seite *E-Mail bestätigen* eingeben. Keine E-Mail oder Code abgelaufen: *Konto erstellen* mit derselben E-Mail-Adresse erneut wählen; ein noch nicht bestätigtes Konto bekommt einen neuen Code, der alte gilt dann nicht mehr |
 | Unbekannter oder abgelaufener Code | Anmeldecode des Hives älter als 10 Minuten, Bestätigungscode der E-Mail älter als 15 Minuten, oder vertippt | `hive claim` erneut ausführen / für die E-Mail *Konto erstellen* mit derselben Adresse erneut wählen |
 | Dieser Hive ist bereits zugeordnet | Der Hive gehört zu einem Konto | Dort entfernen, `cloud.json` löschen, Hive neu anmelden (`hive claim`) |
-| Ihr Tarif enthält das nicht | Ein Limit (Hives, Mitglieder, Freigaben, Sitzungen) | Der Kasten zeigt die Zahl; Tarif wechseln oder einen Platz freimachen |
+| Das liegt über einer Grenze des Tarifs | Eine Grenze unserer Cloud (Hives, Personen, mit denen Sie teilen, Push-Geräte) | Der Kasten zeigt die Zahl; einen Platz freimachen oder unter *Tarif* nachsehen |
+| Etwas langsamer, bitte, auf der Seite eines Hives | Der Hive wurde innerhalb weniger Minuten sehr oft geöffnet: viele Neuladungen, viele Tabs | Die Seite offen lassen: Sie versucht es nach einer Minute von selbst erneut. Nicht benötigte Tabs schließen |
 | Der Hive hat nicht geantwortet | Hive offline oder nicht erreichbar | Siehe "Hive offline" unten |
 | Der Hive ist bereits entfernt | Aktion an einem widerrufenen Hive | Hive neu anmelden (`hive claim`) |
 
@@ -27,6 +28,8 @@ Hive (Aufnahmen, Kameras, Live):
 | Der Hive startet noch | Engine oder Speicher nicht bereit | Zehn Sekunden warten; bleibt es so, prüfen, ob MediaMTX installiert ist |
 | Die Video-Engine des Hives hat einen Fehler gemeldet | MediaMTX hat eine Kamera oder einen Pfad abgelehnt | `engine/mediamtx.log` im Datenverzeichnis |
 | Die Kamera hat nicht geantwortet / hat die Anmeldung abgelehnt | Netzwerk oder Anmeldedaten | Die RTSP-URL mit `ffprobe` von einem anderen Computer prüfen |
+| Die Kamera verweist den Hive an eine andere Adresse | Die Kamera hat mit einer Umleitung geantwortet, oft auf HTTPS; der Hive folgt ihr nicht, damit die Anmeldung nirgendwo anders hingeht | Die Umleitung in den Einstellungen der Kamera ausschalten; die Adresse prüfen |
+| Die Kamera verlangt ihr Passwort jetzt unverschlüsselt | Sie hat die Anmeldung früher mit Digest angenommen und bietet jetzt nur Basic an; der Hive sendet nichts | Prüfen, ob das Gerät unter der Adresse noch Ihre Kamera ist, dann [wieder auf Digest stellen](cameras.md#eine-kamera-die-ihre-anmeldung-nur-unverschlüsselt-annimmt). Die Anmeldung neu einzugeben sendet das Passwort unverschlüsselt |
 | An dieser Adresse antwortet ein anderes Gerät | Die Adresse einer Kamera wurde auf eine geändert, unter der eine andere Kamera oder ein anderes Gerät antwortet | Die IP prüfen; haben Sie die Kamera ersetzt, bestätigen Sie mit *Es ist eine neue Kamera, verwenden* |
 | Unerwarteter Fehler (Code) | Etwas, das wir nicht übersetzt haben | Den Code mit Ihrer Meldung senden |
 
@@ -73,22 +76,40 @@ Wenn Live funktioniert und das Archiv meldet, der Hive habe nicht geantwortet:
 - RTSP-Pfade unterscheiden sich je nach Hersteller; siehe die Tabelle unter
   [Kameras](cameras.md).
 
+## Eine Kamera ist offline
+
+Öffnen Sie die Kamera oder sehen Sie in die Liste: Die App sagt, warum der
+letzte Verbindungsversuch des Hives gescheitert ist und was zu tun ist. Alle
+Gründe stehen unter
+[Warum eine Kamera offline ist](cameras.md#warum-eine-kamera-offline-ist).
+
+## Die Personenerkennung pausiert oder zeigt nichts
+
+Die Gründe einer Pause und was bei jedem zu tun ist, stehen unter
+[Wenn die Erkennung pausiert](person-detection.md#wenn-die-erkennung-pausiert).
+Zeigt die App gar nichts von Personen, siehe
+[Die App zeigt nichts von Personen](person-detection.md#die-app-zeigt-nichts-von-personen).
+
 ## Port beim Start schon belegt
 
 `listen tcp 127.0.0.1:16016: bind: address already in use` bedeutet, dass ein
 anderer Hive-Prozess läuft, typischerweise ein `hive run` im Vordergrund neben
 dem Dienst. Beenden Sie einen davon.
 
+`port 9997/tcp is not free` (oder 8889/tcp, 8890/udp) im Log des Hives und in
+`hive status` betrifft seine Video-Engine: siehe
+[Aufnahme gestoppt](#aufnahme-gestoppt).
+
 ## Aufnahme gestoppt
 
 Der Hive prüft einmal pro Minute, ob er aufnimmt: ob der Ordner, in den er
 aufnimmt, da ist, auf derselben Festplatte wie beim Start liegt und einen
 kleinen Schreibvorgang annimmt; ob seine Datenbank ohne Festplattenfehler
-antwortet; und, solange eine Kamera online ist, ob innerhalb von
+antwortet; ob seine Video-Engine läuft; und, solange eine Kamera online ist, ob innerhalb von
 `recording_stall_minutes` (Standard 10) plus einer Segmentlänge eine neue
 Aufnahme begonnen hat. Eine fehlende, gewechselte oder nicht eingebundene
-Festplatte zählt sofort; ein fehlgeschlagener Schreibvorgang, Datenbankfehler
-und ein Stillstand erst, wenn auch die nächste Prüfung sie findet. Schlägt
+Festplatte zählt sofort; ein fehlgeschlagener Schreibvorgang, Datenbankfehler,
+eine fehlende Video-Engine und ein Stillstand erst, wenn auch die nächste Prüfung sie findet. Schlägt
 eines davon fehl, bekommt der Eigentümer sofort eine Benachrichtigung (Gruppe
 „Speicher“, nie in einer Zusammenfassung; ein weiterer Stopp innerhalb von 15
 Minuten nach dem letzten wird gemeldet, wenn diese vorbei sind, außer der
@@ -107,6 +128,7 @@ auf, bekommt der Eigentümer „nimmt wieder auf“ auf denselben Wegen.
 | auf einer anderen Festplatte | die Festplatte wurde als neues Gerät wieder eingebunden, oder der Ordner liegt jetzt auf der Systemfestplatte | Hive neu starten (`sudo hive restart`) |
 | kann nicht schreiben | die Festplatte ist voll, nach Fehlern nur noch lesbar, oder die Rechte des Ordners haben sich geändert | siehe [Die Festplatte versagt](#die-festplatte-versagt) und `hive status` |
 | Datenbankfehler | `hive.db` antwortet mit E/A- oder Beschädigungsfehlern | Hive neu starten; bleibt es, versagt die Festplatte |
+| seine Video-Engine läuft nicht | ein anderes Programm belegt einen Port der Engine, ein zweiter Hive läuft mit denselben Daten, oder die Engine endet oder hängt beim Start; `hive status` sagt, was es ist | dieses Programm oder den zweiten Hive beenden: Der Hive versucht es weiter, zwei Sekunden nach jedem fehlgeschlagenen Start. Oder der Engine in `hive.yaml` andere Ports geben (`engine_api_port`, `engine_webrtc_port`, `engine_webrtc_udp_port`) und den Hive neu starten. Ist es ein `mediamtx`, das ein früherer Lauf des Hives zurückgelassen hat, beendet ein Hive unter Linux es von selbst und schreibt das ins Aktivitätsprotokoll; unter Windows beenden Sie es im Task-Manager |
 | keine neue Aufnahme | Kameras sind online, aber die Video-Engine schreibt nichts | `hive diag`, dann Hive neu starten |
 
 Die Aufnahmen vor dem Stopp bleiben auf der Festplatte; der Hive vergisst sie

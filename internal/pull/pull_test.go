@@ -58,7 +58,7 @@ func TestBackoffDoublesUpToTheCapAndResets(t *testing.T) {
 func TestConfigDefaults(t *testing.T) {
 	c := Config{}
 	c.applyDefaults()
-	if c.MinBackoff != time.Second || c.MaxBackoff != 30*time.Second || c.StableAfter == 0 || c.Logger == nil {
+	if c.MinBackoff != time.Second || c.MaxBackoff != 30*time.Second || c.StableAfter == 0 || c.SilentAfter != 20*time.Second || c.Logger == nil {
 		t.Fatalf("defaults not applied: %+v", c)
 	}
 }
@@ -134,6 +134,11 @@ func TestRunPublishesOnlyAllowedMediaAndReconnects(t *testing.T) {
 
 // fakeCamera serves one stream with an H.264 and a G.711 media.
 type fakeCamera struct {
+	silent     bool // sends no packet
+	soundFirst int  // so many packets of sound come before the video
+	stallAfter int  // so many packets come, and then none on the open connection; 0: never
+	noVideo    bool // does not even offer video
+
 	srv    *gortsplib.Server
 	stream *gortsplib.ServerStream
 	quit   chan struct{}
@@ -145,19 +150,28 @@ type fakeCamera struct {
 
 func startCamera(t *testing.T, port int) *fakeCamera {
 	t.Helper()
-	c := &fakeCamera{quit: make(chan struct{})}
+	c := &fakeCamera{}
+	c.start(t, port)
+	return c
+}
+
+func (c *fakeCamera) start(t *testing.T, port int) {
+	t.Helper()
+	c.quit = make(chan struct{})
 	c.srv = &gortsplib.Server{Handler: c, RTSPAddress: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
 	if err := c.srv.Start(); err != nil {
 		t.Fatal(err)
 	}
-	desc := &description.Session{Medias: []*description.Media{
-		{Type: description.MediaTypeVideo, Formats: []format.Format{&format.H264{
-			PayloadTyp: 96, PacketizationMode: 1,
-			SPS: []byte{0x67, 0x42, 0xc0, 0x1f, 0xd9, 0x00, 0x78, 0x02, 0x27, 0xe5, 0x84, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xf0, 0x3c, 0x60, 0xc9, 0x20},
-			PPS: []byte{0x68, 0xcb, 0x83, 0xcb, 0x20},
-		}}},
-		{Type: description.MediaTypeAudio, Formats: []format.Format{&format.G711{PayloadTyp: 0, MULaw: true, SampleRate: 8000, ChannelCount: 1}}},
-	}}
+	video := &description.Media{Type: description.MediaTypeVideo, Formats: []format.Format{&format.H264{
+		PayloadTyp: 96, PacketizationMode: 1,
+		SPS: []byte{0x67, 0x42, 0xc0, 0x1f, 0xd9, 0x00, 0x78, 0x02, 0x27, 0xe5, 0x84, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xf0, 0x3c, 0x60, 0xc9, 0x20},
+		PPS: []byte{0x68, 0xcb, 0x83, 0xcb, 0x20},
+	}}}
+	audio := &description.Media{Type: description.MediaTypeAudio, Formats: []format.Format{&format.G711{PayloadTyp: 0, MULaw: true, SampleRate: 8000, ChannelCount: 1}}}
+	desc := &description.Session{Medias: []*description.Media{video, audio}}
+	if c.noVideo {
+		desc.Medias = desc.Medias[1:]
+	}
 	stream := &gortsplib.ServerStream{Server: c.srv, Desc: desc}
 	if err := stream.Initialize(); err != nil {
 		t.Fatal(err)
@@ -165,13 +179,14 @@ func startCamera(t *testing.T, port int) *fakeCamera {
 	c.mu.Lock()
 	c.stream = stream
 	c.mu.Unlock()
-	c.wg.Add(1)
-	go c.write(desc)
+	if !c.silent && !c.noVideo {
+		c.wg.Add(1)
+		go c.write(video, audio)
+	}
 	t.Cleanup(c.stop)
-	return c
 }
 
-func (c *fakeCamera) write(desc *description.Session) {
+func (c *fakeCamera) write(video, audio *description.Media) {
 	defer c.wg.Done()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
@@ -182,13 +197,18 @@ func (c *fakeCamera) write(desc *description.Session) {
 			return
 		case <-tick.C:
 		}
+		if c.stallAfter > 0 && int(seq) >= c.stallAfter {
+			continue
+		}
 		seq++
 		ts := uint32(seq) * 900
-		_ = c.stream.WritePacketRTP(desc.Medias[0], &rtp.Packet{
-			Header:  rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: seq, Timestamp: ts, Marker: true},
-			Payload: []byte{0x65, 0x88, 0x84, 0x00},
-		})
-		_ = c.stream.WritePacketRTP(desc.Medias[1], &rtp.Packet{
+		if int(seq) > c.soundFirst {
+			_ = c.stream.WritePacketRTP(video, &rtp.Packet{
+				Header:  rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: seq, Timestamp: ts, Marker: true},
+				Payload: []byte{0x65, 0x88, 0x84, 0x00},
+			})
+		}
+		_ = c.stream.WritePacketRTP(audio, &rtp.Packet{
 			Header:  rtp.Header{Version: 2, PayloadType: 0, SequenceNumber: seq, Timestamp: uint32(seq) * 80},
 			Payload: make([]byte, 80),
 		})
@@ -236,17 +256,21 @@ type fakeTarget struct {
 	medias    []description.MediaType
 	byType    map[description.MediaType]int
 	nAnnounce int
+	publish   map[*gortsplib.ServerSession]bool // sessions that publish now
 	lastPath  string
+	refuse    bool // answers every ANNOUNCE with 400
+	close     func()
 }
 
 func startTarget(t *testing.T, port int) *fakeTarget {
 	t.Helper()
-	tg := &fakeTarget{byType: map[description.MediaType]int{}}
+	tg := &fakeTarget{byType: map[description.MediaType]int{}, publish: map[*gortsplib.ServerSession]bool{}}
 	srv := &gortsplib.Server{Handler: tg, RTSPAddress: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(srv.Close)
+	tg.close = sync.OnceFunc(srv.Close)
+	t.Cleanup(tg.close)
 	return tg
 }
 
@@ -254,6 +278,9 @@ func (tg *fakeTarget) OnAnnounce(ctx *gortsplib.ServerHandlerOnAnnounceCtx) (*ba
 	tg.mu.Lock()
 	defer tg.mu.Unlock()
 	tg.nAnnounce++
+	if tg.refuse {
+		return &base.Response{StatusCode: base.StatusBadRequest}, nil
+	}
 	tg.lastPath = ctx.Path
 	tg.medias = tg.medias[:0]
 	for _, m := range ctx.Description.Medias {
@@ -272,7 +299,22 @@ func (tg *fakeTarget) OnRecord(ctx *gortsplib.ServerHandlerOnRecordCtx) (*base.R
 		tg.byType[m.Type]++
 		tg.mu.Unlock()
 	})
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	tg.publish[ctx.Session] = true
 	return &base.Response{StatusCode: base.StatusOK}, nil
+}
+
+func (tg *fakeTarget) OnSessionClose(ctx *gortsplib.ServerHandlerOnSessionCloseCtx) {
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	delete(tg.publish, ctx.Session)
+}
+
+func (tg *fakeTarget) publishers() int {
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	return len(tg.publish)
 }
 
 func (tg *fakeTarget) packets(mt description.MediaType) int {

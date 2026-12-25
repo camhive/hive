@@ -63,7 +63,7 @@ export function stripItems(s: StripInput): StripItem[] {
 }
 
 /** The reasons a stop names that the app has words for; others read as unknown. */
-const STOP_REASONS = new Set(["disk_not_mounted", "archive_missing", "archive_changed", "archive_unwritable", "database", "engine_stalled"]);
+const STOP_REASONS = new Set(["disk_not_mounted", "archive_missing", "archive_changed", "archive_unwritable", "database", "engine_down", "engine_stalled"]);
 
 /** "recording stopped since <time>: <reason>" first in the disk item while the hive does not record (#172). */
 export function stopFacts(stop: RecordingStop | undefined, lang: string): Fact[] {

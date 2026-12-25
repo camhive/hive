@@ -18,6 +18,7 @@ import (
 	"github.com/camhive/hive/internal/archivekey"
 	"github.com/camhive/hive/internal/auth"
 	"github.com/camhive/hive/internal/datamove"
+	"github.com/camhive/hive/internal/detect/source"
 	"github.com/camhive/hive/internal/diag"
 	"github.com/camhive/hive/internal/diskhealth"
 	"github.com/camhive/hive/internal/domain/camera"
@@ -31,6 +32,7 @@ import (
 	"github.com/camhive/hive/internal/ingest"
 	"github.com/camhive/hive/internal/locate"
 	"github.com/camhive/hive/internal/motion"
+	"github.com/camhive/hive/internal/objects"
 	"github.com/camhive/hive/internal/ptz"
 	"github.com/camhive/hive/internal/recording"
 	"github.com/camhive/hive/internal/retention"
@@ -51,6 +53,7 @@ type runtimeParts struct {
 	agent   *hiveagent.Agent // cloud command handler and event source
 	ingest  *ingest.Ingest   // nil when the video engine is unavailable
 	index   *archive.Index   // nil when the video engine is unavailable
+	logins  *logins          // how the cameras take their login (#248)
 	sweeper *retention.Sweeper
 	disk    *diskhealth.Monitor // nil when the video engine is unavailable; the archive disk's health (#155)
 	// recording judges whether the hive records (#172); its alarm goes to
@@ -61,12 +64,24 @@ type runtimeParts struct {
 	locator   *locate.Locator // nil when the video engine is unavailable
 	motion    *motion.Hub     // turns frame sizes and camera events into motion Events
 	cameras   *motion.Watcher // nil when the video engine is unavailable; the cameras' own motion events
+	objects   *objects.Watch  // object detection (ADR-0025); nil without the video engine or the sidecar
+	sources   *source.Sources // what objects looks at; nil with it
+	stopping  func() bool     // the hive is shutting down; runMotion sets it for objects
 	store     *store.Store
 	archive   string
 	vault     *archivekey.Vault // the archive key (ADR-0019)
 	deps      hiveapp.Deps      // what the API serves; the automatic lock runs over it
 	exports   *export.Manager   // nil when the video engine is unavailable
 	close     func()
+}
+
+// camerasChanged has everything that talks to cameras look at them again.
+func (p *runtimeParts) camerasChanged() {
+	p.ingest.Notify()
+	p.cameras.Notify()
+	if p.sources != nil {
+		p.sources.Notify()
+	}
 }
 
 // assemble opens the store, builds the verifier, the video engine, the
@@ -96,31 +111,35 @@ func assemble(ctx context.Context, cfg hiveconfig.Config, paths hiveconfig.Paths
 	parts := &runtimeParts{close: func() { vault.Lock(); _ = st.Close() }, store: st, vault: vault} // Lock wipes the key
 	closeOpenEvents(ctx, st, log)
 	parts.motion = motion.NewHub(st.Events(), motion.Options{Logger: log.With("component", "motion"),
-		Observe: func(e store.Event) { parts.agent.PromptStart(e) }, // motion starts reach the cloud only while fresh (ADR-0021)
+		Observe: parts.observeMotion,
 		OnCalm:  func(c motion.Calming) { recordCalm(st, log, c) }}) // #157
 	cfg.SegmentMinutes = segmentMinutes(cfg.SegmentMinutes, vault.State())
-	eng, err := engineUnlessMoving(cfg, paths, log, video.WithFrames(parts.motion.Frame))
+	parts.logins = newLogins(st.Cameras(), log)
+	eng, err := engineUnlessMoving(cfg, paths, log, video.WithFrames(parts.motion.Frame),
+		video.WithLeftover(func(int) { recordLeftover(st, log) }), // #233
+		video.WithLogins(parts.logins.of))                         // #248
 	if err != nil {
 		_ = st.Close()
 		return nil, err
 	}
 	autolock := openAutolock(ctx, st, vault, log.With("component", "archivekey")) // #147
 	parts.agent = hiveagent.New(hiveagent.Deps{Store: st, Verifier: verifier, License: licensing, Version: version, Logger: log.With("component", "agent"),
-		AtHome: autolock.AtHome, // #157: motion while someone is at home is sent quiet
-		Free:   func() (int64, error) { return retention.FreeSpace(cfg.ArchiveDir) },
+		AtHome:       autolock.AtHome, // #157: motion while someone is at home is sent quiet
+		Capabilities: parts.capabilities,
+		Free:         func() (int64, error) { return retention.FreeSpace(cfg.ArchiveDir) },
 		Diag: func(ctx context.Context) (string, []string, error) {
 			return diag.Build(ctx, diag.Inputs{Paths: paths, Store: st, Version: version, Free: retention.FreeSpace})
 		}})
 	parts.agent.Restore(ctx) // stored revocations, then the license: before anything admits a token (#187)
 	parts.recording = recording.New(recording.Options{ArchiveDir: cfg.ArchiveDir, MountPoint: archiveMountPoint(cfg.ArchiveDir),
 		Stall: stallFor(cfg), Store: st.Probe, Newest: archive.Newest,
-		Online: parts.camerasOnline, OnChange: recordingAlarm(parts.agent, st, log), Logger: log.With("component", "recording")})
+		Online: parts.camerasOnline, Engine: parts.engineDown, OnChange: recordingAlarm(parts.agent, st, log), Logger: log.With("component", "recording")})
 	deps := hiveapp.Deps{Store: st, Verifier: verifier, Version: version, Notify: func() {}, Logger: log.With("component", "api"), Location: time.Local, PTZ: ptz.New(),
 		Licensed: licensing.Effective, Discovery: hiveapp.ONVIFDiscoverer{},
 		Local:   auth.NewLocalSessions(hiveID, time.Now),    // the owner's emergency login (#57), LAN listener only
 		Updates: updateControl(paths, journal.DefaultDir()), // update settings and "Update now" (#82)
 		Vault:   keyWithEngine{Vault: vault, log: log}, Emit: parts.agent.Emit,
-		Autolock: autolock, Motion: parts.motion, Recording: parts.recording.State}
+		Autolock: autolock, Motion: parts.motion, Recording: parts.recording.State, Capabilities: parts.capabilities}
 	if eng != nil {
 		deps.Vault = keyWithEngine{Vault: vault, eng: eng, log: log}
 		// Segments only get shorter at run time (encryption, ADR-0019), which
@@ -132,10 +151,14 @@ func assemble(ctx context.Context, cfg hiveconfig.Config, paths hiveconfig.Paths
 		deps.Care = parts.care
 		parts.ingest = ingest.New(st.Cameras(), eng, ingest.Options{Logger: log.With("component", "ingest"), OnStart: parts.care.EngineStarted})
 		parts.index = archive.NewIndex(st, archive.WithLogger(log.With("component", "archive")), archive.WithOpener(vault.OpenSegment),
+			archive.WithRecipient(vault.MustSealTo),
 			archive.WithFailed(parts.failedWrite), // parts.disk is made below, before Run
 			archive.WithFiling(filingAfter))
 		parts.archive = cfg.ArchiveDir
-		deps.Playback = hiveapp.ArchiveFetch(archive.NewReader(cfg.ArchiveDir, vault.OpenSegment))
+		reader := archive.NewReader(cfg.ArchiveDir, vault.OpenSegment)
+		deps.Playback, deps.Thumbnails = hiveapp.ArchiveFetch(reader), reader.Thumbnail
+		parts.objects = parts.newObjects(eng, licensing.Effective, log.With("component", "objects"))
+		deps.Detection = parts.detection
 		deps.Exports = export.NewManager(filepath.Join(paths.Data, "exports"), deps.Playback, st.Exports(), export.WithVault(vault),
 			export.WithKeep(export.Keep{MaxAge: time.Duration(cfg.ExportDays) * 24 * time.Hour, MaxBytes: int64(cfg.ExportMaxGB) << 30}),
 			export.WithOnDone(func(j export.Job) {
@@ -163,7 +186,7 @@ func assemble(ctx context.Context, cfg hiveconfig.Config, paths hiveconfig.Paths
 		deps.Storage = &hiveapp.StorageControl{Paths: paths, ArchiveDir: cfg.ArchiveDir, Rules: parts.sweeper, ExportMaxBytes: int64(cfg.ExportMaxGB) << 30, Health: parts.disk.Report,
 			Strays: parts.index.Strays}
 		parts.cameras = motion.NewWatcher(st.Cameras(), parts.motion, motion.WatchOptions{Logger: log.With("component", "motion")})
-		deps.Notify = func() { parts.ingest.Notify(); parts.cameras.Notify() }
+		deps.Notify = parts.camerasChanged
 		deps.Index = parts.index
 		deps.Engine = eng
 		parts.health = health.New(st.Cameras(), eng, healthOptions(st, parts.agent, parts.care.Observe, log))
@@ -189,6 +212,14 @@ func recordCalm(st *store.Store, log *slog.Logger, c motion.Calming) {
 	}
 	raw, _ := json.Marshal(details)
 	if err := st.Actions().Append(context.Background(), store.Action{Actor: "hive", Action: action, Target: c.Camera, At: c.At, Details: raw}); err != nil {
+		log.Error("action log", "err", err)
+	}
+}
+
+// recordLeftover writes to the action log that the hive ended a video engine
+// which an earlier hive had left behind (#233): nothing was recorded since.
+func recordLeftover(st *store.Store, log *slog.Logger) {
+	if err := st.Actions().Append(context.Background(), store.Action{Actor: "hive", Action: "engine.leftover_ended", Target: "archive"}); err != nil {
 		log.Error("action log", "err", err)
 	}
 }
@@ -397,6 +428,15 @@ func (p *runtimeParts) camerasOnline() int {
 	return n
 }
 
+// engineDown is why no video engine runs, for the recording state (#233); nil
+// for a hive that has none to run: without the program, or while its data moves.
+func (p *runtimeParts) engineDown() error {
+	if p.ingest == nil {
+		return nil
+	}
+	return p.ingest.Down()
+}
+
 // recordingAlarm tells the cloud each change of the recording state
 // (#172): recording.stopped with its reason at the episode's start and
 // recording.resumed with the start of the episode it ends, both on the
@@ -548,8 +588,7 @@ func newLocator(st *store.Store, parts *runtimeParts, log *slog.Logger) *locate.
 		Logger: log.With("component", "locate"),
 		OnMoved: func(old, moved camera.Camera) {
 			report("camera.address_changed", moved.ID, map[string]any{"old": old.Host(), "new": moved.Host()})
-			parts.ingest.Notify() // pull from the new address
-			parts.cameras.Notify()
+			parts.camerasChanged()
 		},
 		OnConflict: func(c camera.Camera, fields []string) {
 			report("camera.identity_changed", c.ID, map[string]any{"host": c.Host(), "fields": fields})

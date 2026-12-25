@@ -373,22 +373,7 @@ var ErrRevoked = errors.New("auth: session revoked")
 // Verify checks signature, lifetime, audience and (for offline tokens) the
 // license, and returns the claims.
 func (v *Verifier) Verify(token string) (Claims, error) {
-	kid, err := footerKeyID(token)
-	if err != nil {
-		return Claims{}, err
-	}
-	v.mu.RLock()
-	pub, ok := v.keys[kid]
-	v.mu.RUnlock()
-	if !ok {
-		return Claims{}, fmt.Errorf("%w: unknown key id %q", ErrInvalidToken, kid)
-	}
-	key, err := paseto.NewV4AsymmetricPublicKeyFromBytes(pub)
-	if err != nil {
-		return Claims{}, fmt.Errorf("%w: %w", ErrInvalidToken, err)
-	}
-	parser := paseto.NewParserWithoutExpiryCheck() // time is validated against our own clock below
-	tok, err := parser.ParseV4Public(key, token, nil)
+	tok, err := v.parseSigned(token) // time is validated against our own clock below
 	if err != nil {
 		return Claims{}, fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	}
@@ -490,17 +475,17 @@ func withOptional(tok *paseto.Token, c Claims) Claims {
 func footerKeyID(token string) (string, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 4 || parts[0] != "v4" || parts[1] != "public" {
-		return "", fmt.Errorf("%w: not a v4.public token", ErrInvalidToken)
+		return "", errors.New("not a v4.public token")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[3])
 	if err != nil {
-		return "", fmt.Errorf("%w: footer", ErrInvalidToken)
+		return "", errors.New("footer")
 	}
 	var f struct {
 		KID string `json:"kid"`
 	}
 	if err := json.Unmarshal(raw, &f); err != nil || f.KID == "" {
-		return "", fmt.Errorf("%w: footer kid", ErrInvalidToken)
+		return "", errors.New("footer kid")
 	}
 	return f.KID, nil
 }

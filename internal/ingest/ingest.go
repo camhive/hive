@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/camhive/hive/internal/domain/camera"
@@ -50,6 +51,7 @@ type Ingest struct {
 	mu     sync.Mutex
 	actual map[sourceKey]video.Source // what we believe the engine has
 	kick   chan struct{}
+	down   atomic.Pointer[error] // why no engine runs; nil while one does and before Run
 }
 
 type sourceKey struct {
@@ -134,19 +136,10 @@ func desiredSources(cams []camera.Camera) map[sourceKey]video.Source {
 			}
 			key := sourceKey{cam: video.CameraID(c.ID), stream: video.Stream(name)}
 			out[key] = video.Source{Camera: key.cam, Stream: key.stream, URL: withCredentials(s.URL, c.Credentials), Audio: c.RecordAudio,
-				Analyse: name == analysedStream(c)}
+				Analyse: name == c.AnalysedStream()}
 		}
 	}
 	return out
-}
-
-// analysedStream is the Stream whose frame sizes tell motion (ADR-0020): the
-// sub stream when the camera has one, else the main stream.
-func analysedStream(c camera.Camera) camera.Stream {
-	if c.Streams[camera.Sub].URL != "" {
-		return camera.Sub
-	}
-	return camera.Main
 }
 
 func withCredentials(raw string, creds camera.Credentials) string {
@@ -161,35 +154,67 @@ func withCredentials(raw string, creds camera.Credentials) string {
 	return u.String()
 }
 
-// Run starts the engine and loops until ctx is cancelled: reconcile on start,
-// every Interval, on Notify, and after restarting a dead engine.
-func (i *Ingest) Run(ctx context.Context) error {
-	if err := i.startEngine(ctx); err != nil {
-		return err
-	}
-	defer func() { _ = i.engine.Stop() }()
+// Reasons of Down that are not a failed start.
+var (
+	errStarting = errors.New("ingest: the video engine is starting")
+	errEnded    = errors.New("ingest: the video engine ended by itself")
+)
 
+// Down says why no engine runs, nil while one does. Before Run there is
+// nothing to say.
+func (i *Ingest) Down() error {
+	if err := i.down.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
+// Run keeps an engine running until ctx ends: it starts it, again when it
+// dies or does not start, and keeps its sources in step. It returns once the
+// engine is gone (#233).
+func (i *Ingest) Run(ctx context.Context) {
+	defer func() { _ = i.engine.Stop() }()
+	i.down.Store(&errStarting)
+	said := ""
+	for ctx.Err() == nil {
+		err := i.startEngine(ctx)
+		if err == nil {
+			i.down.Store(nil)
+			i.follow(ctx)
+			err = errEnded
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		i.down.Store(&err)
+		if err.Error() != said || errors.Is(err, errEnded) { // a taken port stays taken for hours
+			said = err.Error()
+			i.log.Error("no video engine: nothing is recorded; starting it again", "err", err, "every", i.opts.RestartBackoff)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(i.opts.RestartBackoff):
+		}
+	}
+}
+
+// follow reconciles at once, every Interval and on Notify, until the engine
+// has exited or ctx ends.
+func (i *Ingest) follow(ctx context.Context) {
+	exited := i.exited()
 	ticker := time.NewTicker(i.opts.Interval)
 	defer ticker.Stop()
 	for {
-		if err := i.Reconcile(ctx); err != nil {
+		if err := i.Reconcile(ctx); err != nil && ctx.Err() == nil {
 			i.log.Warn("reconcile", "err", err)
 		}
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 		case <-ticker.C:
 		case <-i.kick:
-		case <-i.exited():
-			i.log.Error("video engine exited; restarting", "backoff", i.opts.RestartBackoff)
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(i.opts.RestartBackoff):
-			}
-			if err := i.startEngine(ctx); err != nil {
-				i.log.Error("video engine restart failed", "err", err)
-			}
+		case <-exited:
+			return
 		}
 	}
 }

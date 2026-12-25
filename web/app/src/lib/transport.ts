@@ -234,6 +234,7 @@ export class Transport {
       try {
         return await f(`${base}${path}`, { ...rest, headers, mode: "cors" });
       } catch (err) {
+        if (rest.signal?.aborted) throw err; // cancelled by the app: says nothing about the LAN
         if (lanOnly || !direct(d) || attempt > 0 || !relayBase(hive)) throw err;
         d = this.remember(hive.id, { path: "relay", reason: "lan_failed", at: this.now() });
       }

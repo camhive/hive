@@ -119,6 +119,7 @@ type Report struct {
 	ByAge       int
 	BySpace     int
 	ByOwner     int   // waiting owner deletions finished (ADR-0016)
+	Thumbnails  int   // segments deleted of which a thumbnail stays for now
 	Bytes       int64 // footage
 	Exports     int
 	ExportBytes int64
@@ -219,7 +220,20 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 	if err := s.pruneExports(ctx, now, &rep); err != nil {
 		return rep, err
 	}
-	return rep, s.ageThenSpace(ctx, p, segs, now, &rep)
+	return rep, errors.Join(s.ageThenSpace(ctx, p, segs, now, &rep), s.orphanThumbnails())
+}
+
+// orphanThumbnails removes thumbnails whose footage is gone and what a
+// crash left of writing one (archive.Index.RemoveOrphanThumbnails).
+func (s *Sweeper) orphanThumbnails() error {
+	n, err := s.idx.RemoveOrphanThumbnails(s.opts.FS.Remove)
+	if n > 0 {
+		s.log.Info("thumbnails without footage deleted", "files", n)
+	}
+	if err != nil {
+		return fmt.Errorf("retention: thumbnails: %w", err)
+	}
+	return nil
 }
 
 // ageThenSpace applies the age rule, then the space rule. When the
@@ -336,13 +350,19 @@ func (s *Sweeper) spaceDone(free, want int64, rep *Report) {
 }
 
 // remove deletes every copy of the segment wherever the hive has filed or
-// sealed it since its row was read (a file that is gone is fine), the
-// index row, and logs it. When the segment went but a copy of it could
-// not be removed, the deletion is logged and the copy that stayed is the
-// error; when nothing could be removed, nothing is logged.
+// sealed it since its row was read (a file that is gone is fine), its
+// thumbnails, the index row, and logs it. When the segment went but a copy
+// of it could not be removed, the deletion is logged and the copy that
+// stayed is the error; when nothing could be removed, nothing is logged. A
+// thumbnail that stays is no error: it is logged and counted, and a later
+// sweep takes it (orphanThumbnails), so it stops no rule.
 func (s *Sweeper) remove(ctx context.Context, seg archive.Segment, reason string, rep *Report) error {
 	removed, stayed := s.idx.RemoveFile(seg, s.opts.FS.Remove)
 	switch {
+	case errors.Is(stayed, archive.ErrThumbnailStays):
+		s.log.Warn("a thumbnail of deleted footage stays for now", "camera", seg.Camera, "stream", seg.Stream, "start", seg.Start, "err", stayed)
+		rep.Thumbnails++
+		stayed = nil
 	case errors.Is(stayed, os.ErrNotExist):
 		stayed = nil
 	case stayed != nil && removed == "":

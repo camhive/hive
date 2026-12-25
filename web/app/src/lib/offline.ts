@@ -8,7 +8,8 @@ import type { AccessGrant } from "@camhive/api";
 import { issueAccess } from "./access";
 
 export const OFFLINE_REFRESH_MS = 24 * 3_600_000;
-const KEY = (hiveID: string) => `camhive.offline.${hiveID}`;
+const PREFIX = "camhive.offline.";
+const KEY = (hiveID: string) => PREFIX + hiveID;
 
 export type StoredOffline = { grant: AccessGrant; fetched_at: number };
 
@@ -51,6 +52,15 @@ export function writeOffline(hiveID: string, grant: AccessGrant, now = Date.now(
 export function clearOffline(hiveID: string): void {
   try {
     storage()?.removeItem(KEY(hiveID));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Forgets every hive's grant: they are the signed-out account's, and good for a week. */
+export function clearAllOffline(): void {
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith(PREFIX)) localStorage.removeItem(k);
   } catch {
     /* ignore */
   }

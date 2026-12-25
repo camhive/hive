@@ -4,6 +4,9 @@ import { unwrapHive, type HiveClient } from "@camhive/api";
 import { recordingStop, type RecordingStop } from "@/lib/recording";
 import type { Hive } from "@/lib/hives";
 
+/** What to do about a reason that is not about a disk to connect. */
+const HINTS: Record<string, string> = { archive_changed: "recording.restart", engine_down: "recording.engine" };
+
 /**
  * The red banner of a hive that stopped recording (#172), on the hive page
  * and above a camera's recordings: since when and why, from the hive when
@@ -18,7 +21,7 @@ export function RecordingStoppedNotice({ hive, client }: { hive: Hive; client: H
   return (
     <section role="alert" className="card error text-sm space-y-1" data-testid="recording-stopped" data-source={stop.source}>
       <p className="font-medium">{t("recording.stopped", { time: new Date(stop.since).toLocaleString(i18n.language), reason })}</p>
-      <p>{t(stop.reason === "archive_changed" ? "recording.restart" : "recording.hint")}</p>
+      <p>{t(HINTS[stop.reason] ?? "recording.hint")}</p>
       {stop.source === "cloud" && <p className="muted">{t("recording.lastWord")}</p>}
     </section>
   );

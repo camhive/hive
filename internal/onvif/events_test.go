@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -121,5 +122,34 @@ func TestOnlyAnUnsupportedFaultMeansNoEvents(t *testing.T) {
 				t.Fatalf("fault %s: got %v, want ErrNoEvents = %v", subcode, err, noEvents)
 			}
 		})
+	}
+}
+
+// A subscription at no address, or at something that is none, is not worth
+// retrying soon.
+func TestWatchMotionWithoutASubscriptionAddressIsErrNoEvents(t *testing.T) {
+	for _, address := range []string{"", "http:elsewhere/sub"} {
+		cam, _ := mockCamera(t, nil)
+		front := inFront(t, cam, func(w http.ResponseWriter, body string) bool {
+			if !strings.Contains(body, "CreatePullPointSubscription") {
+				return false
+			}
+			_, _ = io.WriteString(w, `<Envelope><Body><CreatePullPointSubscriptionResponse><SubscriptionReference><Address>`+address+`</Address></SubscriptionReference></CreatePullPointSubscriptionResponse></Body></Envelope>`)
+			return true
+		})
+		if err := watchMotion(ctx(t), clientOf(front.URL)); !errors.Is(err, onvif.ErrNoEvents) {
+			t.Errorf("%q: %v, want ErrNoEvents", address, err)
+		}
+	}
+}
+
+// Nothing moves for longer than a long-poll takes: that breaks no subscription.
+func TestWatchMotionOutlastsAnIdleLongPoll(t *testing.T) {
+	t.Parallel()
+	cam := strayCamera(t, func(c *camsim.Config) { c.Cameras[0].Motion = time.Hour })
+	watch, cancel := context.WithTimeout(t.Context(), 5500*time.Millisecond)
+	defer cancel()
+	if err := clientOf(cam.URL).WatchMotion(watch, func() {}, func(bool) {}); !errors.Is(err, context.DeadlineExceeded) || watch.Err() == nil {
+		t.Errorf("the subscription broke: %v", err)
 	}
 }

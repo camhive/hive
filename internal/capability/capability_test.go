@@ -11,6 +11,26 @@ import (
 	"github.com/camhive/hive/internal/capability"
 )
 
+// everything holds: what a build can declare at most.
+func everything(string) bool { return true }
+
+// ADR-0025 decision 4: a Capability that depends on something this Hive may
+// lack is declared only while its condition holds; the others always are.
+func TestAConditionalCapabilityIsDeclaredOnlyWhileItHolds(t *testing.T) {
+	static := capability.Names(nil)
+	if slices.Contains(static, capability.AnalyticsObjects) || !slices.Contains(static, "motion") {
+		t.Fatalf("with nothing known to hold: %v", static)
+	}
+	if got := capability.Names(func(string) bool { return false }); !slices.Equal(got, static) {
+		t.Fatalf("while it does not hold: %v", got)
+	}
+	var asked []string
+	got := capability.Names(func(name string) bool { asked = append(asked, name); return true })
+	if !slices.Equal(asked, []string{capability.AnalyticsObjects}) || len(got) != len(static)+1 || !slices.Contains(got, "analytics.objects") {
+		t.Fatalf("while it holds: %v (asked for %v)", got, asked)
+	}
+}
+
 // Every endpoint a Capability names is in api/hive-openapi.yaml (and the
 // hiveapp contract test proves the mux serves every documented one), so
 // the list cannot claim what the API does not serve (ADR-0022).
@@ -43,8 +63,9 @@ func TestShippedNamesStay(t *testing.T) {
 		"disk.health",        // #155, v0.1.10
 		"camera.care",        // #163, v0.1.10
 		"camera.sensitivity", // #157, v0.1.10
+		"analytics.objects",  // #214, declared only while the object detector works
 	}
-	names := capability.Names()
+	names := capability.Names(everything)
 	for _, n := range shipped {
 		if !slices.Contains(names, n) {
 			t.Errorf("capability %q was removed or renamed; an incompatible change needs a new name", n)
@@ -53,7 +74,7 @@ func TestShippedNamesStay(t *testing.T) {
 }
 
 func TestNamesAreUniqueAndSorted(t *testing.T) {
-	names := capability.Names()
+	names := capability.Names(everything)
 	if !slices.IsSorted(names) || len(slices.Compact(slices.Clone(names))) != len(names) {
 		t.Errorf("names must be unique and sorted: %v", names)
 	}
@@ -71,5 +92,5 @@ func TestPerCameraRetentionIsAnnounced(t *testing.T) {
 			return
 		}
 	}
-	t.Fatalf("camera.retention is not in %v", capability.Names())
+	t.Fatalf("camera.retention is not in %v", capability.Names(everything))
 }

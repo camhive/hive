@@ -415,3 +415,22 @@ func TestRunTicksUntilCancelled(t *testing.T) {
 		t.Fatalf("no tick ran: %+v", w.cam(c.ID))
 	}
 }
+
+// Anyone on the network can read a camera's endpoint and announce it as
+// their own: the search sends the login to no address outside the Hive's
+// subnets (ADR-0017, decision 8).
+func TestACopiedEndpointDoesNotTakeTheLoginOutOfTheHouse(t *testing.T) {
+	ctx := context.Background()
+	w, l, now, c := setup(t, camera.SourceONVIF)
+	l.Tick(ctx)
+	w.mu.Lock()
+	delete(w.devices, "192.168.1.10")
+	w.devices["203.0.113.5"] = device{endpoint: "urn:uuid:1", serial: "SN1", password: "pw", onvif: true}
+	w.asked = nil
+	w.mu.Unlock()
+	w.offline(c.ID, now.t.Add(-time.Hour))
+	l.Tick(ctx)
+	if len(w.asked) != 0 || len(w.moved) != 0 {
+		t.Errorf("asked %v, moved %v", w.asked, w.moved)
+	}
+}

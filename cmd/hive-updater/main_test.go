@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -69,6 +70,88 @@ func TestAssembleRefusesAPackageWithoutItsFiles(t *testing.T) {
 	if _, err := assemble(slog.New(slog.DiscardHandler), paths, filepath.Join(t.TempDir(), "u"), t.TempDir(), version.Info{Version: "0.1.5"}); err == nil {
 		t.Fatal("seeded from an empty directory")
 	}
+}
+
+// #204: a package whose files are not what its bundle.json says (three
+// files of a new archive put over an old one, a disk that lost a block) is
+// not installed, and the version stored before keeps recording.
+func TestAPackageThatDoesNotMatchItsManifestLeavesTheStoredVersionRunning(t *testing.T) {
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	paths := hiveconfig.DefaultPathsFor(runtime.GOOS, os.Getenv).WithDataDir(t.TempDir())
+	dir := filepath.Join(t.TempDir(), "updater")
+	if _, err := assemble(log, paths, dir, bundle(t), version.Info{Version: "0.1.5"}); err != nil {
+		t.Fatal(err)
+	}
+	spoilt := bundle(t)
+	if err := os.WriteFile(filepath.Join(spoilt, update.ManifestName), []byte(`{"files":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sup, err := assemble(log, paths, dir, spoilt, version.Info{Version: "0.1.6"})
+	if err != nil || sup == nil {
+		t.Fatalf("no hive runs: %v", err)
+	}
+	if cur, _ := update.OpenVersions(dir).Current(); cur.String() != "0.1.5" || !strings.Contains(logs.String(), "level=ERROR") {
+		t.Fatalf("current = %v, logs = %s", cur, logs.String())
+	}
+	// The owner sees it in the hive's activity, by a kind the app knows.
+	told, err := journal.Drain(dir)
+	if err != nil || len(told) != 1 || told[0].Kind != "update.integrity_failed" || told[0].Data["version"] != "0.1.6" {
+		t.Fatalf("journal = %+v, %v", told, err)
+	}
+
+	short := bundle(t)
+	if err := os.Remove(filepath.Join(short, update.BundleFiles[1])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := assemble(log, paths, dir, short, version.Info{Version: "0.1.6"}); err != nil {
+		t.Fatal(err)
+	}
+	if told, _ := journal.Drain(dir); len(told) != 1 {
+		t.Fatalf("a file is missing: journal = %+v", told)
+	}
+
+	// Nothing stored that could run instead: say so and stop.
+	if err := os.WriteFile(update.OpenVersions(dir).File(mustVersion(t, "0.1.5"), update.BundleFiles[0]), []byte("changed"), 0o755); err != nil { //nolint:gosec // test
+		t.Fatal(err)
+	}
+	if _, err := assemble(log, paths, dir, spoilt, version.Info{Version: "0.1.6"}); !errors.Is(err, update.ErrBundle) {
+		t.Fatalf("assembled with nothing to run: %v", err)
+	}
+}
+
+// A package that could not be copied (a full disk, no permission) is whole:
+// the log says why, and the activity does not speak of changed files.
+func TestAPackageThatCouldNotBeCopiedIsNotReportedAsChanged(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a directory's mode stops nobody here")
+	}
+	paths := hiveconfig.DefaultPathsFor(runtime.GOOS, os.Getenv).WithDataDir(t.TempDir())
+	dir := filepath.Join(t.TempDir(), "updater")
+	log := slog.New(slog.DiscardHandler)
+	if _, err := assemble(log, paths, dir, bundle(t), version.Info{Version: "0.1.5"}); err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(dir, "versions")
+	if err := os.Chmod(full, 0o500); err != nil { //nolint:gosec // a directory
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(full, 0o700) }() //nolint:gosec // a directory
+	if _, err := assemble(log, paths, dir, bundle(t), version.Info{Version: "0.1.6"}); err != nil {
+		t.Fatal(err)
+	}
+	if told, err := journal.Drain(dir); err != nil || len(told) != 0 {
+		t.Fatalf("journal = %+v, %v", told, err)
+	}
+}
+
+func mustVersion(t *testing.T, s string) update.Version {
+	t.Helper()
+	v, err := update.ParseVersion(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }
 
 func TestVersionCommand(t *testing.T) {

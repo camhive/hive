@@ -18,7 +18,8 @@ type Discoverer interface {
 }
 
 // ProbeResult is what the owner sees before adding an ONVIF camera: the
-// device and its media profiles with their RTSP addresses.
+// device and its media profiles with their RTSP addresses, which are on the
+// host the owner gave (ADR-0017, decision 8).
 type ProbeResult struct {
 	Device   onvif.DeviceInfo `json:"device"`
 	Profiles []ProbedProfile  `json:"profiles"`
@@ -45,7 +46,9 @@ func (d ONVIFDiscoverer) Discover(ctx context.Context) ([]onvif.Discovered, erro
 	return onvif.Discover(ctx, onvif.DiscoverOptions{Timeout: d.Timeout})
 }
 
-// Probe reads device information and every profile's stream URI.
+// Probe reads device information and every profile's stream URI. A profile
+// whose stream address is of no use is left out; when no other is there, that
+// is the error.
 func (d ONVIFDiscoverer) Probe(ctx context.Context, xaddr string, creds onvif.Credentials) (ProbeResult, error) {
 	c := onvif.NewClient(xaddr, creds)
 	info, err := c.DeviceInformation(ctx)
@@ -57,12 +60,20 @@ func (d ONVIFDiscoverer) Probe(ctx context.Context, xaddr string, creds onvif.Cr
 		return ProbeResult{}, err
 	}
 	out := ProbeResult{Device: info, Profiles: make([]ProbedProfile, 0, len(profiles))}
+	var refused error
 	for _, p := range profiles {
 		uri, err := c.StreamURI(ctx, p.Token)
+		if errors.Is(err, onvif.ErrStreamAddress) {
+			refused = err
+			continue
+		}
 		if err != nil {
 			return ProbeResult{}, err
 		}
 		out.Profiles = append(out.Profiles, ProbedProfile{Token: p.Token, Name: p.Name, Encoding: p.Encoding, Width: p.Width, Height: p.Height, FPS: p.FPS, URL: uri})
+	}
+	if len(out.Profiles) == 0 && refused != nil {
+		return ProbeResult{}, refused
 	}
 	return out, nil
 }
@@ -138,6 +149,10 @@ func (a *api) probe(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, onvif.ErrUnauthorized):
 		writeError(w, http.StatusBadGateway, "camera_auth", "the camera rejected the credentials")
+	case errors.Is(err, onvif.ErrRedirect):
+		writeError(w, http.StatusBadGateway, "camera_redirect", "the camera refers the hive to another address, and the hive does not follow")
+	case errors.Is(err, onvif.ErrStreamAddress):
+		writeError(w, http.StatusBadGateway, "camera", "the camera offers no stream that the hive can use: "+err.Error())
 	case err != nil:
 		writeError(w, http.StatusBadGateway, "camera", "the camera did not answer: "+err.Error())
 	default:

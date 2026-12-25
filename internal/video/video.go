@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/camhive/hive/internal/pull"
 )
 
 // CameraID identifies a camera within a Hive. URL-path safe.
@@ -50,6 +52,13 @@ type Status struct {
 	BytesReceived int64
 	Readers       int // current live viewers
 	Video         Track
+	// Failure is why the last attempt to connect the camera ended; it counts
+	// while the source is not ready. Nil before the first one ended.
+	Failure *pull.Failure
+	// LoginInClear: in the last session that the camera answered, it took the
+	// login in clear, where others on the network can read it (ADR-0017,
+	// decision 10).
+	LoginInClear bool
 }
 
 // Track is a stream's video as the engine receives it; zero fields

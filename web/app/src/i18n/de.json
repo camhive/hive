@@ -33,7 +33,7 @@
     "newPassword": "Neues Passwort",
     "welcomeBack": "Willkommen zurück",
     "loginIntro": "Melden Sie sich an, um Ihre Kameras zu sehen.",
-    "registerIntro": "Kostenlos für einen Hive. Keine Karte nötig.",
+    "registerIntro": "Kostenlos. Keine Karte nötig.",
     "noAccount": "Noch kein Konto?",
     "haveAccount": "Schon ein Konto?"
   },
@@ -70,6 +70,7 @@
     "csrf": "Die Anfrage wurde blockiert. Seite neu laden.",
     "not_found": "Nicht gefunden.",
     "rate_limited": "Etwas langsamer, bitte.",
+    "session_limit": "Andere Geräte belegen alle Fernsitzungen des Tarifs auf diesem Hive. Laden Sie die Seite neu, um ihn hier zu nutzen.",
     "already_claimed": "Dieser Hive ist bereits zugeordnet.",
     "unknown_code": "Unbekannter oder abgelaufener Code.",
     "hive_offline": "Der Hive ist offline.",
@@ -77,7 +78,7 @@
     "member_state": "Dieses Mitglied kann gerade nicht geändert werden.",
     "no_audio": "Hier wurde kein Ton aufgenommen: Die Kamera hat kein Mikrofon oder die Tonaufnahme ist aus.",
     "audio_unsupported": "Diese Kamera nimmt Ton in einem Format auf, das die App noch nicht abspielen kann.",
-    "plan_limit": "Ihr Tarif enthält das nicht.",
+    "plan_limit": "Das liegt über einer Grenze des Tarifs. Die Grenzen stehen auf der Seite Tarif.",
     "bad_invitation": "Die Einladung ist ungültig oder abgelaufen.",
     "wrong_account": "Diese Einladung ging an eine andere E-Mail.",
     "promo_invalid": "Dieser Promo-Code ist ungültig.",
@@ -100,6 +101,7 @@
     "unsupported": "Der Hive unterstützt das nicht.",
     "camera": "Die Kamera hat nicht geantwortet.",
     "camera_auth": "Die Kamera hat die Anmeldung abgelehnt.",
+    "camera_redirect": "Die Kamera verweist den Hive an eine andere Adresse. Der Hive folgt dem Verweis nicht, damit die Anmeldung der Kamera nirgendwo anders hingeht. Oft will die Kamera auf HTTPS umleiten: Schalten Sie das in den Einstellungen der Kamera aus. Prüfen Sie sonst die Adresse.",
     "unexpected_code": "Unerwarteter Fehler ({{code}}).",
     "export_running": "Ein Export dieser Aufnahmen läuft noch; bitte nach dessen Ende erneut löschen.",
     "camera_mismatch": "An dieser Adresse antwortet ein anderes Gerät. Wenn Sie die Kamera ersetzt haben, bestätigen Sie es unten.",
@@ -107,6 +109,7 @@
     "local_login_disabled": "Die lokale Anmeldung ist für diesen Hive nicht eingeschaltet. Schalten Sie sie in den Einstellungen des Hive ein, solange Camhive erreichbar ist, oder führen Sie „hive local-login set“ auf dem Hive aus.",
     "local_login_rate_limited": "Zu viele fehlgeschlagene Anmeldungen. Versuchen Sie es später erneut.",
     "archive_locked": "Die Aufnahmen sind verschlüsselt und gesperrt. Der Besitzer entsperrt sie nach jedem Neustart des Hive mit der Passphrase.",
+    "no_thumbnail": "Zu diesem Ereignis gibt es kein Bild.",
     "encryption_on": "Die Verschlüsselung ist für diesen Hive bereits eingeschaltet.",
     "encryption_off": "Die Verschlüsselung ist für diesen Hive nicht eingeschaltet.",
     "wrong_passphrase": "Falsche Passphrase.",
@@ -177,8 +180,8 @@
     "limitTitle": "Ihr Tarif hat sein Hive-Limit erreicht.",
     "limitTitleN_one": "Ihr Tarif erlaubt {{count}} Hive.",
     "limitTitleN_other": "Ihr Tarif erlaubt {{count}} Hives.",
-    "limitHelp": "Entfernen Sie einen Hive, den Sie nicht mehr nutzen, oder wechseln Sie den Tarif.",
-    "limitAction": "Tarife ansehen und wechseln",
+    "limitHelp": "Entfernen Sie einen Hive, den Sie nicht mehr nutzen, um einen anderen hinzuzufügen.",
+    "limitAction": "Grenzen ansehen",
     "step3": "3. Verbinden",
     "claimedAs": "Angemeldet als „{{name}}“. Der Agent hat sein Zertifikat geladen.",
     "restartHint": "Starten Sie den Agenten neu, damit er sich mit der Cloud verbindet:",
@@ -234,7 +237,7 @@
       "sub": "Reduzierte Qualität (Tarif)"
     },
     "hiveOffline": "Der Hive ist offline. Livebild braucht die Verbindung des Hive zur Cloud.",
-    "evicted": "Ihre Sitzung auf diesem Hive wurde beendet: ein anderes Gerät hat sich mit Ihrem Konto angemeldet oder ein Besitzer hat sie widerrufen. Laden Sie die Seite neu für eine neue Sitzung.",
+    "evicted": "Ihre Sitzung auf diesem Hive wurde beendet: Andere Geräte mit Ihrem Konto belegen alle Fernsitzungen des Tarifs, oder ein Besitzer hat sie widerrufen. Laden Sie die Seite neu, um hier weiterzumachen.",
     "noCameras": "Noch keine Kameras.",
     "connecting": "Verbinde…",
     "connected": "Live",
@@ -289,8 +292,8 @@
     "exportMinutes": "Länge (Minuten)",
     "exportCap_one": "Ihr Tarif erlaubt bis zu {{count}} Minute pro Export.",
     "exportCap_other": "Ihr Tarif erlaubt bis zu {{count}} Minuten pro Export.",
-    "exportLimit_one": "Über dem Tariflimit: Exporte dürfen bis zu {{count}} Minute lang sein. Kürzen Sie den Clip oder wechseln Sie den Tarif.",
-    "exportLimit_other": "Über dem Tariflimit: Exporte dürfen bis zu {{count}} Minuten lang sein. Kürzen Sie den Clip oder wechseln Sie den Tarif.",
+    "exportLimit_one": "Über dem Tariflimit: Exporte dürfen bis zu {{count}} Minute lang sein. Kürzen Sie den Clip.",
+    "exportLimit_other": "Über dem Tariflimit: Exporte dürfen bis zu {{count}} Minuten lang sein. Kürzen Sie den Clip.",
     "startExport": "Export starten",
     "exports": "Exporte",
     "download": "Herunterladen",
@@ -314,12 +317,22 @@
         "camera_address_changed": "Kameraadresse geändert",
         "camera_identity_changed": "Anderes Gerät unter der Kameraadresse",
         "disk_failing": "Festplatte versagt",
-        "disk_failed": "Festplatte nicht beschreibbar"
+        "disk_failed": "Festplatte nicht beschreibbar",
+        "object_person": "Person erkannt",
+        "analytics_degraded": "Personenerkennung pausiert"
       },
       "source": {
         "camera": "von der Kamera erkannt",
         "frames": "im Bild erkannt"
-      }
+      },
+      "show": "Anzeigen",
+      "all": "Alle",
+      "persons": "Personen ({{count}})",
+      "noPerson": "Keine Person erkannt",
+      "motionFrom": "Bewegung ab {{time}}",
+      "picture": "Bild der um {{time}} erkannten Person",
+      "pictureFailed": "Das Bild konnte nicht geladen werden.",
+      "picturesLocked": "Die Bilder bleiben verborgen, solange die Aufnahmen gesperrt sind."
     }
   },
   "cameras": {
@@ -400,7 +413,7 @@
     "limitTitle": "Ihr Tarif hat sein Mitgliederlimit erreicht.",
     "limitTitleN_one": "Ihr Tarif erlaubt {{count}} Mitglied.",
     "limitTitleN_other": "Ihr Tarif erlaubt {{count}} Mitglieder.",
-    "limitHelp": "Entfernen Sie ein Mitglied, mit dem Sie nichts mehr teilen, oder wechseln Sie den Tarif.",
+    "limitHelp": "Entfernen Sie ein Mitglied, mit dem Sie nichts mehr teilen, um ein anderes einzuladen.",
     "pending": "Offene Einladungen",
     "noPending": "Keine.",
     "expires": "läuft ab {{at}}",
@@ -435,7 +448,7 @@
     "limitTitle": "Ihr Tarif hat sein Freigabelimit erreicht.",
     "limitTitleN_one": "Ihr Tarif erlaubt {{count}} Freigabe.",
     "limitTitleN_other": "Ihr Tarif erlaubt {{count}} Freigaben.",
-    "limitHelp": "Entziehen Sie eine nicht mehr benötigte Freigabe oder wechseln Sie den Tarif.",
+    "limitHelp": "Entziehen Sie eine nicht mehr benötigte Freigabe.",
     "state": {
       "expiring": "endet bald"
     },
@@ -460,54 +473,24 @@
     "current": "Ihr Tarif",
     "addons": "Zusatzpakete",
     "promos": "Eingelöste Promo-Codes",
-    "upgradeSoon": "Bezahlte Tarife kommen mit Kartenzahlung kurz nach der Beta; bis dahin vergeben wir Tarife selbst, Promo-Codes funktionieren.",
-    "compare": "Tarife vergleichen",
-    "yours": "Ihrer",
-    "free": "kostenlos",
-    "perMonth": "{{price}} / Monat",
-    "perYear": "oder {{price}} im Jahr",
-    "perYearSaving_one": "oder {{price}} im Jahr – 1 Monat geschenkt",
-    "perYearSaving_other": "oder {{price}} im Jahr – {{count}} Monate geschenkt",
-    "alwaysFree": "Immer kostenlos, in jedem Tarif: Aufnahme, Ansehen und Export im eigenen Netz, unbegrenzt Kameras, Sicherheitsupdates. Beim Ende eines Tarifs wird nichts gelöscht.",
-    "yes": "ja",
-    "no": "nein",
+    "supporter": "Free ist alles, was Camhive kann. Supporter ist ein freiwilliger Beitrag zu den Kosten unserer Cloud: Er erhöht diese Grenzen und ändert sonst nichts. Supporter bekommen von uns einen Code; lösen Sie ihn unten ein.",
+    "supportLink": "Camhive unterstützen",
+    "supporterRaises": "Supporter erhöht diese Grenze auf {{count}}.",
+    "compare": "Grenzen unserer Cloud",
+    "neverLimited": "Nie begrenzt: Kameras, Aufnahme, Ansehen und Export im eigenen Netz, alles, was der Hive berechnet, Sicherheitsupdates. Beim Ende eines Tarifs wird nichts gelöscht.",
     "unlimited": "unbegrenzt",
     "keys": {
-      "hives.max": "Hives pro Konto",
-      "members.max": "Nutzer des Kontos (inkl. Besitzer)",
-      "sessions.concurrent": "Gleichzeitige Fernsitzungen",
-      "remote.quality": "Fernzugriff",
-      "shares.max": "Kamerafreigaben",
-      "export.remote_per_day": "Fernexporte pro Tag",
-      "export.max_minutes": "Längster Export (Minuten)",
-      "export.api": "Export-API",
-      "notify.channels": "Benachrichtigungen",
-      "notify.devices": "Benachrichtigte Geräte",
-      "analytics.level": "Analyse",
-      "ptz.enabled": "PTZ-Steuerung",
-      "updates.early_access": "Früher Zugang zu Updates"
-    },
-    "values": {
-      "remote.quality": {
-        "sub": "reduzierte Qualität (Substream)",
-        "full": "volle Qualität"
-      },
-      "notify.channels": {
-        "basic": "E-Mail + Push",
-        "rich": "E-Mail + Push",
-        "all": "E-Mail, Push, Webhooks (geplant)"
-      },
-      "analytics.level": {
-        "motion": "Bewegung",
-        "objects": "Bewegung + Objekte",
-        "full": "Objekte, Gesichter, Kennzeichen, Zonen"
-      }
+      "hives.max": "Hives",
+      "sessions.concurrent": "Fernsitzungen gleichzeitig, pro Hive",
+      "shares.max": "Personen, mit denen Sie Kameras teilen",
+      "export.max_minutes": "Längster Export aus der Ferne (Minuten)",
+      "notify.devices": "Geräte mit Push-Benachrichtigungen"
     },
     "promo": "Promo-Code",
-    "promoHelp": "Ein Code von einem Partner oder einer Aktion; jeder Code gilt einmal pro Konto.",
+    "promoHelp": "Ein Code von uns; jeder Code gilt einmal pro Konto.",
     "promoCode": "Code",
     "redeem": "Einlösen",
-    "promoRedeemed": "Code eingelöst. Ihr Tarif wurde aktualisiert."
+    "promoRedeemed": "Code eingelöst. Ihre Grenzen wurden aktualisiert."
   },
   "activity": {
     "title": "Aktivität",
@@ -583,7 +566,7 @@
   },
   "localLogin": {
     "title": "Im eigenen Netz anmelden",
-    "intro": "Camhive erreicht diesen Hive gerade nicht, aber der Hive antwortet in Ihrem Netz. Melden Sie sich mit dem lokalen Benutzernamen und Passwort an, die Sie für Notfälle eingerichtet haben.",
+    "intro": "Über Camhive gibt es gerade keinen Zugang zu diesem Hive, aber der Hive antwortet in Ihrem Netz. Melden Sie sich mit dem lokalen Benutzernamen und Passwort an, die Sie für Notfälle eingerichtet haben.",
     "username": "Lokaler Benutzername",
     "password": "Lokales Passwort",
     "submit": "Lokal anmelden",
@@ -754,6 +737,11 @@
     "cameraButton": "Benachrichtigungen",
     "cameraTitle": "Benachrichtigungen für diese Kamera",
     "cameraMotion": "Bewegungsbenachrichtigungen für diese Kamera",
+    "which": "Benachrichtigen bei",
+    "everyMotion": "Jeder Bewegung",
+    "personsOnly": "Nur Personen",
+    "personsOnlyHelp": "Bewegung, die die Personenerkennung nicht prüfen konnte, etwa während einer Pause, wird weiterhin gemeldet, mit einem Hinweis darauf.",
+    "personsUnavailable": "Dieser Hive kann gerade keine Personen erkennen, deshalb wird jede Bewegung gemeldet.",
     "cooldown": "Nach einer Meldung still, bis ruhig für",
     "minutes_one": "{{count}} Minute",
     "minutes_other": "{{count}} Minuten",
@@ -808,7 +796,7 @@
     "limit_one": "Ihr Tarif umfasst {{count}} Gerät.",
     "limit_other": "Ihr Tarif umfasst {{count}} Geräte.",
     "limitUnlimited": "Ihr Tarif umfasst beliebig viele Geräte.",
-    "sleeping": "über dem Limit Ihres Tarifs, erhält nichts, bis Sie upgraden oder ein anderes entfernen",
+    "sleeping": "über dem Limit Ihres Tarifs, erhält nichts, bis Sie ein anderes entfernen",
     "lastUsed": "zuletzt benachrichtigt {{when}}",
     "unnamed": "Gerät",
     "remove": "Entfernen",
@@ -890,7 +878,8 @@
       "motion.calmed": "Bewegungserkennung beruhigt: zu viele Bewegungen in einer Stunde",
       "motion.calm_ended": "Bewegungserkennung wieder auf ihrer Empfindlichkeit",
       "recording.stopped": "Aufnahme gestoppt",
-      "recording.resumed": "Aufnahme läuft wieder"
+      "recording.resumed": "Aufnahme läuft wieder",
+      "engine.leftover_ended": "Eine Video-Engine beendet, die ein früherer Lauf des Hives zurückgelassen hatte"
     }
   },
   "install": {
@@ -962,9 +951,38 @@
     "keepsUnlimitedPlain": "behält, bis der Platz ausgeht",
     "cap": "Ihr Tarif behält Aufnahmen höchstens {{cap}} Tage, also behalten die Kameras mit dieser Einstellung {{cap}}."
   },
+  "cameraOffline": {
+    "reason": {
+      "unreachable": "Die Kamera antwortet nicht unter ihrer Adresse.",
+      "login_refused": "Die Kamera lehnt die Anmeldung ab.",
+      "login_downgrade": "Die Kamera verlangt ihr Passwort jetzt unverschlüsselt, was sie früher nicht getan hat. Der Hive sendet es nicht.",
+      "stream_missing": "Die Kamera hat diesen Stream nicht.",
+      "redirect": "Die Kamera verweist den Hive an eine andere Adresse.",
+      "no_video": "Der Hive erreicht die Kamera, bekommt aber kein Video.",
+      "engine": "Der Hive kann das Video der Kamera gerade nicht annehmen.",
+      "unknown": "Der Hive konnte den Grund nicht feststellen."
+    },
+    "advice": {
+      "unreachable": "Prüfen Sie Strom und Netzwerk der Kamera und ihre Adresse unter „Kamera bearbeiten“.",
+      "unreachable_routed": "Prüfen Sie Strom und Netzwerk der Kamera. Sie ist in einem anderen Netz als der Hive: Ein Router oder eine Firewall dazwischen muss den Hive zu ihr durchlassen.",
+      "login_refused": "Geben Sie die Anmeldung der Kamera unter „Kamera bearbeiten“ neu ein.",
+      "login_downgrade": "Prüfen Sie, ob das Gerät unter dieser Adresse noch Ihre Kamera ist. Wenn ja, stellen Sie in ihren Einstellungen die RTSP-Authentifizierung wieder auf Digest. Geben Sie die Anmeldung hier nur neu ein, wenn Sie sicher sind: Der Hive sendet sie dann auch unverschlüsselt.",
+      "stream_missing": "Prüfen Sie die Stream-URL in den Einstellungen der Kamera; hat sie sich geändert, fügen Sie die Kamera mit der neuen erneut hinzu.",
+      "redirect": "Der Hive folgt dem Verweis nicht, damit die Anmeldung der Kamera nirgendwo anders hingeht. Kommt das Video von einem anderen Gerät, etwa einem Rekorder, fügen Sie die Kamera mit dessen Adresse hinzu. Prüfen Sie sonst den Stream in den Einstellungen der Kamera.",
+      "no_video": "Starten Sie die Kamera neu und prüfen Sie in ihren Einstellungen, ob der Stream eingeschaltet ist.",
+      "engine": "Das liegt nicht an der Kamera. Bleibt es so, starten Sie den Hive neu.",
+      "unknown": "Im Log des Hives steht, was die Kamera geantwortet hat. Der Hive versucht es weiter.",
+      "not_owner": "Bleibt es so, bitten Sie den Besitzer des Hives, danach zu sehen."
+    },
+    "notSearched": "Der Hive sucht diese Kamera im anderen Netz nicht: Hat sich ihre Adresse geändert, tragen Sie die neue unter „Kamera bearbeiten“ ein.",
+    "lastAttempt": "Letzter Versuch um {{time}}.",
+    "inClear": "Diese Kamera nimmt ihre Anmeldung nur unverschlüsselt an: Ein Gerät in Ihrem Netz, das den Datenverkehr mitlesen kann, kann das Passwort lesen.",
+    "inClearAdvice": "Wenn die Einstellungen der Kamera es zulassen, stellen Sie die RTSP-Authentifizierung auf Digest. Geben Sie der Kamera sonst ein Passwort, das Sie nirgendwo anders verwenden."
+  },
   "cameraCare": {
     "title": "Kamerazustand",
     "ok": "Keine Probleme erkannt.",
+    "offlineSince": "Offline seit {{time}}",
     "degraded": "Braucht Aufmerksamkeit",
     "degradedSince": "Braucht Aufmerksamkeit seit {{time}}",
     "badge": "Braucht Aufmerksamkeit: {{reasons}}",
@@ -1002,6 +1020,62 @@
       "offline_pattern": "Prüfen Sie, was zu diesen Stunden Strom oder Netzwerk der Kamera abschaltet.",
       "night_picture": "Die IR-Beleuchtung ist vielleicht ausgefallen.",
       "stream_changed": "Prüfen Sie die Videoeinstellungen der Kamera und aktualisieren Sie ihre Firmware, wenn sie sie zurückgesetzt hat."
+    }
+  },
+  "detectionSource": {
+    "snapshots": "Die Personenerkennung sieht sich statt des Videos die Einzelbilder der Kamera an, bei Bewegung alle paar Sekunden eines.",
+    "off": "Die Personenerkennung ist für diese Kamera aus. Aufnahme und Bewegungsereignisse laufen weiter.",
+    "keyframes": {
+      "codec": "Der Detektor kann das Videoformat der Kamera nicht lesen.",
+      "keyframes_every": "Das Video enthält nur alle {{seconds}} s ein vollständiges Bild (I-Frame).",
+      "keyframes_sparse": "Die vollständigen Bilder (I-Frames) des Videos liegen mehr als 4 s auseinander.",
+      "keyframes_none": "Das Video enthält keine vollständigen Bilder (I-Frames).",
+      "keyframes_undecodable": "Die vollständigen Bilder (I-Frames) des Videos lassen sich nicht einzeln lesen."
+    },
+    "advice": {
+      "codec": "Stellen Sie in den Einstellungen der Kamera den Substream auf H.264.",
+      "interval": "Stellen Sie in den Einstellungen der Kamera das I-Frame-Intervall des Substreams auf höchstens 2 s und schalten Sie intelligente Codecs wie H.264+ oder H.265+ aus."
+    },
+    "snapshot": {
+      "not_onvif": "Die Kamera wurde mit ihrer RTSP-Adresse hinzugefügt, deshalb kann der Hive sie nicht nach Einzelbildern fragen.",
+      "unsupported": "Die Kamera bietet keine Einzelbilder an.",
+      "address_refused": "Die Kamera nennt für ihre Einzelbilder eine Adresse, die der Hive nicht verwendet.",
+      "no_jpeg": "Der Detektor dieses Hives kann keine Einzelbilder lesen.",
+      "redirect": "Die Kamera verweist den Hive für das Einzelbild an eine andere Adresse, und dorthin folgt er nicht.",
+      "unauthorized": "Die Kamera lehnt die Anmeldung des Hives für Einzelbilder ab.",
+      "login_downgrade": "Die Kamera verlangt für Einzelbilder ihr Passwort unverschlüsselt. Der Hive sendet es nicht, weil die Kamera es für das Video verschlüsselt annimmt.",
+      "too_large": "Das Einzelbild der Kamera ist zu groß: mehr als 3840×2160 oder 4 MB.",
+      "not_a_picture": "Was die Kamera als Einzelbild sendet, ist kein Bild, das der Detektor lesen kann.",
+      "no_answer": "Die Kamera hat ihr Einzelbild nicht gesendet oder nicht innerhalb von 5 Sekunden."
+    },
+    "snapshotAdvice": {
+      "not_onvif": "Wenn die Kamera ONVIF beherrscht, entfernen Sie sie und fügen Sie sie über die Suche neu hinzu.",
+      "unsupported": "Hier hilft die Einstellung oben.",
+      "address_refused": "Der Hive verwendet nur eine Adresse mit http auf Port 80, eine mit https auf Port 443 oder eine von beiden auf dem Port, der in der Adresse der Kamera selbst steht; und keine mit http, wenn er die Kamera über https erreicht. Lässt sich das in der Kamera nicht ändern, hilft die Einstellung oben.",
+      "no_jpeg": "Das liegt nicht an der Kamera, und an ihren Einstellungen für Einzelbilder ist nichts zu ändern.",
+      "redirect": "Vielleicht schickt sie den Hive auf ihre Anmeldeseite: Prüfen Sie hier die Anmeldung der Kamera und ob dieser Benutzer Bilder sehen darf. Sonst hilft die Einstellung oben.",
+      "unauthorized": "Prüfen Sie hier die Anmeldung der Kamera und ob dieser Benutzer Bilder sehen darf. Der Hive fragt nach einer Stunde wieder, oder sofort, wenn Sie die Kamera hier ändern.",
+      "login_downgrade": "Stellen Sie in den Einstellungen der Kamera die HTTP- oder Web-Authentifizierung auf Digest. Sonst hilft die Einstellung oben.",
+      "too_large": "Stellen Sie in der Kamera ein kleineres Einzelbild ein, wenn sie diese Einstellung hat.",
+      "not_a_picture": "Aktualisieren Sie die Firmware der Kamera.",
+      "no_answer": "Der Hive versucht es von selbst wieder."
+    }
+  },
+  "detection": {
+    "paused": "Die Personenerkennung pausiert seit {{time}}.",
+    "goesOn": "Aufnahme und Bewegungsereignisse laufen weiter.",
+    "reason": {
+      "protocol_version": "Der Detektor und der Hive auf dem Computer des Hives haben verschiedene Versionen. Installieren Sie die aktuelle Version des Hives neu.",
+      "unconfined": "Der Hive konnte den Detektor nicht vom Rest des Computers abschotten und verwendet ihn deshalb nicht. Aktualisieren Sie den Hive und das Betriebssystem des Computers.",
+      "start_failed": "Der Detektor ist nicht gestartet. Starten Sie den Hive neu; hilft das nicht, installieren Sie seine aktuelle Version neu.",
+      "crash": "Der Detektor ist mehrmals abgestürzt. Der Hive versucht es innerhalb einer Stunde von selbst wieder; passiert es öfter, aktualisieren Sie den Hive.",
+      "timeout": "Der Detektor brauchte zu lange, wahrscheinlich ist der Computer des Hives ausgelastet. Der Hive versucht es innerhalb einer Stunde von selbst wieder; passiert es öfter, schließen Sie andere Programme auf diesem Computer.",
+      "memory": "Der Detektor brauchte mehr Speicher, als er verwenden darf. Der Hive versucht es innerhalb einer Stunde von selbst wieder; passiert es öfter, aktualisieren Sie den Hive.",
+      "bad_answers": "Der Detektor gab Antworten, die der Hive nicht lesen konnte. Der Hive versucht es innerhalb einer Stunde von selbst wieder; passiert es öfter, aktualisieren Sie den Hive.",
+      "user_refused": "Das Konto camhive-detect auf dem Computer des Hives, unter dem der Detektor läuft, darf mehr, als es soll; deshalb verwendet der Hive es nicht. Das Protokoll des Hives nennt den Grund; ist er behoben, starten Sie den Hive neu.",
+      "files_changed": "Die Dateien des Detektors sind nicht die, die zu dieser Version des Hives gehören; deshalb startet der Hive sie nicht. Installieren Sie die aktuelle Version des Hives neu.",
+      "directory_refused": "Der Ordner /var/lib/camhive-detect auf dem Computer des Hives oder ein Ordner darüber ist kein gewöhnlicher Ordner oder kann von jemand anderem als dem Administrator geändert werden; deshalb legt der Hive dort keinen Detektor ab. Das Protokoll des Hives nennt den Ordner; ist das behoben, versucht der Hive es innerhalb einer Stunde von selbst wieder.",
+      "unknown": "Der Detektor ist mehrmals hintereinander ausgefallen. Der Hive versucht es innerhalb einer Stunde von selbst wieder."
     }
   },
   "disk": {
@@ -1052,6 +1126,7 @@
   "recording": {
     "stopped": "Aufnahme gestoppt am {{time}}: {{reason}}.",
     "hint": "Bis das behoben ist, wird nichts aufgenommen. Prüfen Sie, ob die Festplatte des Hives angeschlossen und eingebunden ist; die bisherigen Aufnahmen bleiben darauf.",
+    "engine": "Bis das behoben ist, wird nichts aufgenommen. `hive status` auf dem Computer des Hives sagt, warum die Video-Engine nicht läuft. Oft belegt ein anderes Programm einen Port, den die Engine braucht: Beenden Sie dieses Programm. Der Hive versucht es weiter und nimmt von selbst wieder auf, sobald die Engine läuft.",
     "restart": "Die Festplatte ist wieder da, aber der Hive hält noch die alte. Starten Sie den Hive neu (hive restart auf seinem Computer, als root oder Administrator), damit er wieder aufnimmt.",
     "lastWord": "So hat es der Hive zuletzt an Camhive gemeldet; die App erreicht den Hive gerade nicht.",
     "reason": {
@@ -1060,6 +1135,7 @@
       "archive_changed": "der Ordner, in den der Hive aufnimmt, liegt auf einer anderen Festplatte als beim Start des Hives",
       "archive_unwritable": "der Hive kann nicht in den Ordner schreiben, in den er aufnimmt",
       "database": "seine Datenbank meldet Festplattenfehler",
+      "engine_down": "seine Video-Engine läuft nicht",
       "engine_stalled": "Kameras sind online, aber keine neue Aufnahme hat begonnen",
       "unknown": "der Hive hat keinen Grund genannt"
     }

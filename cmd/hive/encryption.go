@@ -101,17 +101,18 @@ func sealLoop(ctx context.Context, vault *archivekey.Vault, idx *archive.Index, 
 }
 
 // sealOnce is one pass of sealLoop; nothing happens while encryption is off.
-// A failed write goes to failed too: the disk's health counts it (#155).
+// A failed write goes to failed too: the disk's health counts it (#155). What
+// fails once ctx is done is the hive's own stop; the next start seals the rest.
 func sealOnce(ctx context.Context, vault *archivekey.Vault, idx *archive.Index, root string, exports *export.Manager, failed func(error), log *slog.Logger) {
 	to := vault.Recipient()
 	if to == nil {
 		return
 	}
-	if _, err := idx.Seal(ctx, root, to, time.Now()); err != nil {
+	if _, err := idx.Seal(ctx, root, to, time.Now()); err != nil && ctx.Err() == nil {
 		log.Error("sealing segments", "err", err)
 		failed(err)
 	}
-	if _, err := exports.Seal(ctx, to); err != nil {
+	if _, err := exports.Seal(ctx, to); err != nil && ctx.Err() == nil {
 		log.Error("sealing exports", "err", err)
 		failed(err)
 	}

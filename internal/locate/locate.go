@@ -359,12 +359,20 @@ func (s *scan) candidates(ctx context.Context, c camera.Camera) []candidate {
 	return set.list()
 }
 
+// byEndpoint adds the devices that announce the endpoint, in the Hive's
+// subnets only: anyone on the network can read an endpoint and announce it
+// too (ADR-0017, decision 8).
 func (s *scan) byEndpoint(ctx context.Context, endpoint string, set *candidates) {
 	for _, d := range s.discover(ctx) {
-		if u, err := url.Parse(d.XAddr); err == nil && d.Endpoint == endpoint {
-			if cand := set.add(u.Hostname()); cand != nil {
-				cand.seen.ONVIFEndpoint = d.Endpoint
-			}
+		u, err := url.Parse(d.XAddr)
+		if err != nil || d.Endpoint != endpoint {
+			continue
+		}
+		if ip, _ := netip.ParseAddr(u.Hostname()); !s.local(ip) { // a name is in no subnet
+			continue
+		}
+		if cand := set.add(u.Hostname()); cand != nil {
+			cand.seen.ONVIFEndpoint = d.Endpoint
 		}
 	}
 }

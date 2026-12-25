@@ -120,9 +120,9 @@ func mountsConf(prev, data, archive string, key bool, other func(string) bool) s
 	return "# Written by the hive (#172): wait for the disks it records to.\n[Unit]\n" + strings.Join(lines, "\n") + "\n"
 }
 
-// writeMounts makes the drop-in at path hold content (none when empty) and
+// writeDropIn makes the drop-in at path hold content (none when empty) and
 // reports whether it changed.
-func writeMounts(path, content string) (bool, error) {
+func writeDropIn(path, content string) (bool, error) {
 	prev, err := os.ReadFile(path) //nolint:gosec // the hive's own drop-in
 	exists := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -144,13 +144,41 @@ func writeMounts(path, content string) (bool, error) {
 	return true, os.Rename(tmp, path)
 }
 
+// delegateDropIn lets the hive divide the service's control group (#204;
+// ADR-0025, decision 7: a memory cap for the object detector). Packages
+// bring the same lines as packagedDelegate, which reaches the services
+// installed before it; the hive writes its own for installs from an archive.
+// The names differ: systemd reads both, where a file in /etc would hide one
+// of the same name in /usr/lib, and `hive uninstall` leaves the hive's.
+const (
+	delegateDropIn   = "hive-delegate.conf"
+	packagedDelegate = "/usr/lib/systemd/system/" + serviceName + ".service.d/delegate.conf"
+	delegateConf     = "# The hive divides the service's own control group, to cap the memory of\n" +
+		"# its object detector (ADR-0025, decision 7). A detector killed at that cap\n" +
+		"# must not stop the service. Applies when the service starts.\n" +
+		"[Service]\nDelegate=yes\nOOMPolicy=continue\n"
+)
+
+// installDelegate writes delegateDropIn for `hive install`, unless a
+// package brought its own.
+func installDelegate(unit, packaged string, systemctl func(...string) error) error {
+	if _, err := os.Stat(packaged); err == nil {
+		return nil
+	}
+	changed, err := writeDropIn(filepath.Join(unit+".d", delegateDropIn), delegateConf)
+	if err != nil || !changed {
+		return err
+	}
+	return systemctl("daemon-reload")
+}
+
 // ensureMountLines rewrites the hive's drop-in beside unit for the data
 // and archive directories and reloads systemd when it changed; the running
 // hive is not restarted, the next start uses it.
 func ensureMountLines(unit string, systemctl func(...string) error, data, archive string) (bool, error) {
 	path := filepath.Join(unit+".d", mountsDropIn)
 	prev, _ := os.ReadFile(path) //nolint:gosec // the hive's own drop-in
-	changed, err := writeMounts(path, mountsConf(string(prev), data, archive, hasKey(data), otherFS))
+	changed, err := writeDropIn(path, mountsConf(string(prev), data, archive, hasKey(data), otherFS))
 	if err != nil || !changed {
 		return changed, err
 	}

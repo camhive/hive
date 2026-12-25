@@ -15,6 +15,8 @@ const hive = { id: "hv_1", name: "Home", status: "active", online: true, claimed
 
 type GrantRow = { id: string; member_id: string; member_email: string; camera_id: string; role: string; created_at: string; state: string; expires_at?: string };
 const inDays = (d: number) => new Date(Date.now() + d * 86_400_000).toISOString();
+/** An end in the future as an owner types it (datetime-local): next summer. */
+const newEnd = `${new Date().getFullYear() + 1}-06-15T18:00`;
 
 function stub(opts: { signedIn?: boolean; memberLimit?: boolean; shareLimit?: boolean; grants?: GrantRow[]; notices?: unknown[]; grantError?: string } = {}) {
   const state = {
@@ -39,7 +41,8 @@ function stub(opts: { signedIn?: boolean; memberLimit?: boolean; shareLimit?: bo
       case "GET /v1/me": return opts.signedIn === false ? json(401, { error: { code: "unauthenticated", message: "" } }) : json(200, { id: "acc_1", email: "anna@example.de", locale: "en", totp_enabled: false, created_at: "" });
       case "GET /v1/hives": return json(200, { hives: [hive], shared: [] });
       case "POST /v1/hives/hv_1/access": return json(201, { token: "tok", session_id: "s_1", expires_at: new Date(Date.now() + 900_000).toISOString(), offline: false, role: "owner", cameras: ["*"], hive, quality: "full", ice_servers: [] });
-      case "GET /v1/me/plan": return json(200, { plan: {}, addons: [], promos: [], entitlements: { "members.max": 1, "shares.max": 2 } });
+      case "GET /v1/me/plan": return json(200, { plan: {}, addons: [], promos: [], entitlements: { "members.max": 4, "shares.max": 5 } });
+      case "GET /v1/plans": return json(200, { plans: [{ id: "free", name: "Free", entitlements: { "shares.max": 5 } }, { id: "supporter", name: "Supporter", entitlements: { "shares.max": 15 } }] });
       case "GET /v1/members": return json(200, { members: state.members, invitations: state.invitations });
       case "POST /v1/members/invitations": {
         const b = (await req.json()) as { email: string };
@@ -88,6 +91,7 @@ async function settle() {
 }
 
 afterEach(settle);
+afterEach(() => vi.unstubAllEnvs());
 
 describe("members page", () => {
   it("lists members and invitations, invites with the link shown, explains member_state and plan_limit, cancels and removes", async () => {
@@ -113,12 +117,14 @@ describe("members page", () => {
     expect(await screen.findByText("Nobody yet.")).toBeInTheDocument();
   });
 
-  it("shows the member cap from the plan on plan_limit", async () => {
+  it("shows on plan_limit the cap the cloud checks for an invitation: shares.max", async () => {
+    vi.stubEnv("VITE_SUPPORT_URL", "https://pay.example/camhive");
     stub({ memberLimit: true });
     const { user } = mount("/members");
     await user.type(await screen.findByLabelText("E-mail"), "x@example.de");
     await user.click(screen.getByRole("button", { name: "Send invitation" }));
-    await waitFor(() => expect(screen.getByTestId("plan-limit")).toHaveTextContent("Your plan allows 1 member."));
+    await waitFor(() => expect(screen.getByTestId("plan-limit")).toHaveTextContent("Your plan allows 5 members."));
+    await waitFor(() => expect(screen.getByTestId("plan-limit")).toHaveTextContent("Supporter raises this limit to 15."));
   });
 });
 
@@ -144,7 +150,7 @@ describe("hive sharing page", () => {
     const { user } = mount("/hives/hv_1/sharing");
     await user.selectOptions(await screen.findByLabelText("Member"), "m_1");
     await user.click(screen.getByRole("button", { name: "Save grant" }));
-    await waitFor(() => expect(screen.getByTestId("plan-limit")).toHaveTextContent("Your plan allows 2 shares."));
+    await waitFor(() => expect(screen.getByTestId("plan-limit")).toHaveTextContent("Your plan allows 5 shares."));
   });
 });
 
@@ -192,9 +198,9 @@ describe("expiring and expired grants (#85)", () => {
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(within(soon).getByLabelText("New end").getAttribute("min")).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d$/);
-    await user.type(within(soon).getByLabelText("New end"), "2026-12-24T18:00");
+    await user.type(within(soon).getByLabelText("New end"), newEnd);
     await user.click(within(soon).getByRole("button", { name: "Save new end" }));
-    await waitFor(() => expect(state.bodies.at(-1)).toEqual({ member_id: "m_1", camera_id: "cam_1", role: "viewer", expires_at: new Date("2026-12-24T18:00").toISOString() }));
+    await waitFor(() => expect(state.bodies.at(-1)).toEqual({ member_id: "m_1", camera_id: "cam_1", role: "viewer", expires_at: new Date(newEnd).toISOString() }));
 
     await user.click(within(gone).getByRole("button", { name: "Make the share of Garden with friend@example.de permanent" }));
     await waitFor(() => expect(state.bodies.at(-1)).toEqual({ member_id: "m_1", camera_id: "cam_2", role: "operator" }));
@@ -206,7 +212,7 @@ describe("expiring and expired grants (#85)", () => {
     const { user } = mount("/hives/hv_1/sharing");
     const row = await screen.findByTestId("grant");
     await user.click(await within(row).findByRole("button", { name: "Extend the share of Door with friend@example.de" }));
-    await user.type(within(row).getByLabelText("New end"), "2026-12-24T18:00");
+    await user.type(within(row).getByLabelText("New end"), newEnd);
     await user.click(within(row).getByRole("button", { name: "Save new end" }));
     expect(await within(row).findByRole("alert")).toHaveTextContent("The end must lie in the future.");
   });

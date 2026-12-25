@@ -72,7 +72,7 @@ components:
         code:
           type: string
           description: Stable machine-readable code.
-          enum: [token_missing, token_invalid, token_expired, clock_skew, wrong_hive, license_required, forbidden, not_found, invalid, bad_json, not_ready, engine, unsupported, camera, camera_auth, plan_limit, internal, lan_only, local_login_disabled, local_login_rate_limited, invalid_credentials, weak_password, invalid_update_window, updates_unavailable, archive_locked, encryption_on, encryption_off, wrong_passphrase, unlock_rate_limited, moving]
+          enum: [token_missing, token_invalid, token_expired, clock_skew, wrong_hive, license_required, forbidden, not_found, invalid, bad_json, not_ready, engine, unsupported, camera, camera_auth, camera_redirect, plan_limit, internal, lan_only, local_login_disabled, local_login_rate_limited, invalid_credentials, weak_password, invalid_update_window, updates_unavailable, archive_locked, encryption_on, encryption_off, wrong_passphrase, unlock_rate_limited, moving, no_thumbnail]
         message: { type: string }
     NotRecording:
       type: object
@@ -85,17 +85,19 @@ components:
         gone (its disk's mount vanished); archive_changed: it is on another disk than when the hive
         started (restart the hive once the disk is back); archive_unwritable: it cannot be read, or a
         test write into it failed, at two checks in a row; database: the hive's database answered with
-        I/O, corruption or read-only errors twice in a row; engine_stalled: a camera is online but no
-        new segment for recording_stall_minutes plus a segment's length, at two checks.
+        I/O, corruption or read-only errors twice in a row; engine_down: no video engine runs, at two
+        checks in a row, for example because another program holds one of its ports (#233);
+        engine_stalled: a camera is online but no new segment for recording_stall_minutes plus a
+        segment's length, at two checks.
       properties:
         since: { type: string, format: date-time }
-        reason: { type: string, enum: [disk_not_mounted, archive_missing, archive_changed, archive_unwritable, database, engine_stalled] }
+        reason: { type: string, enum: [disk_not_mounted, archive_missing, archive_changed, archive_unwritable, database, engine_down, engine_stalled] }
         detail: { type: string, description: "What was seen (paths, errors); only in /healthz to programs on this machine" }
     HiveInfo:
       type: object
       required: [version, capabilities, archive_encryption]
       properties:
-        version: { type: string, example: "0.1.6", description: "The running hive version" }
+        version: { type: string, example: "0.1.6 (abc1234, 2026-11-08T10:00:00Z)", description: "How the running hive names itself: the release version, then the commit and the build time; a local build starts with dev" }
         not_recording:
           description: "Present while the hive does not record (#172); absent while it records, and from hives older than 0.1.11"
           allOf: [{ $ref: "#/components/schemas/NotRecording" }]
@@ -110,7 +112,9 @@ components:
           description: |
             What this hive's software can do (ADR-0022), sorted. Names are never removed or
             renamed; an incompatible change gets a new name. A hive that reports no list
-            (v0.1.6 or older) has the v0.1.6 baseline.
+            (v0.1.6 or older) has the v0.1.6 baseline. `analytics.objects` (ADR-0025) is there only
+            when the hive's object detector has passed its start since the hive started, also while
+            detection pauses (`analytics.degraded`); it says nothing about the licence.
     UpdateSettings:
       type: object
       required: [updates, update_window, update_channel]
@@ -126,7 +130,7 @@ components:
         - type: object
           required: [running, supported]
           properties:
-            running: { type: string, example: "0.1.6" }
+            running: { type: string, example: "0.1.6 (abc1234, 2026-11-08T10:00:00Z)", description: "How the running hive names itself; the release version is its first word" }
             supported: { type: boolean, description: "false: this build never updates itself" }
             unsupported_reason: { type: string, enum: [dev_build, no_root, no_updater], description: "From what started this hive: dev_build: hive-updater is a local build; no_root: hive-updater has no trusted update root; no_updater: hive-updater did not start this hive (it runs in the foreground, or no updater is installed)" }
             settings_need_restart: { type: boolean, description: "The running hive-updater reads hive.yaml only at start (older than v0.1.7): a changed setting applies after the service restarts" }
@@ -343,7 +347,27 @@ components:
         bytes_received: { type: integer }
         tracks: { type: array, items: { type: string } }
         readers: { type: integer }
-        last_error: { type: string }
+        last_error: { type: string, description: "The hive's last error of asking its own video engine, without logins; why the camera is not connected is not_connected" }
+        not_connected: { $ref: "#/components/schemas/NotConnected" }
+        login_in_clear: { type: boolean, description: "true: the camera takes its login only in clear (RTSP Basic without TLS), so others on the network can read its password (ADR-0017, decision 10). By the last connection that the camera answered. Only to the owner; absent otherwise, and on hives before v0.1.13" }
+    NotConnected:
+      type: object
+      description: "Why an offline stream has no video, by the hive's last attempt (ADR-0015, decision 5). Absent while the stream is online, until the first attempt has ended, and on hives before v0.1.13."
+      required: [reason, last_attempt]
+      properties:
+        reason:
+          type: string
+          enum: [unreachable, login_refused, login_downgrade, stream_missing, redirect, no_video, engine, unknown]
+          description: >-
+            unreachable: no connection to the camera's address (no answer in time, refused, no route, unknown
+            name); login_refused: the camera refuses the login or wants one; login_downgrade: the camera has taken
+            its login with Digest before and now wants the password in clear (Basic), which the hive does not
+            send until the owner enters the camera's address or login anew (ADR-0017, decision 10);
+            stream_missing: the camera has no stream at that path; redirect: the camera refers the hive to another address, where the hive does
+            not go, so that the camera's login goes nowhere else (ADR-0017, decision 9); no_video: the address takes the connection and no video comes; engine: the hive's own video
+            engine does not take the stream, which says nothing about the camera; unknown: anything else, the
+            hive's log has the text. More reasons may come: treat one you do not know as unknown.
+        last_attempt: { type: string, format: date-time, description: "When the last attempt ended" }
     CameraHealth:
       type: object
       properties:
@@ -354,14 +378,28 @@ components:
         care: { $ref: "#/components/schemas/CareSummary", description: "Camera care (#163); absent on hives without it" }
     Event:
       type: object
-      description: "A timeline Event (ADR-0009, ADR-0020). `id` is stable; a lasting Event (motion, storage.low, disk.failing, disk.failed) is listed from its start, also on later days while it goes on, and gains `end` when it is over."
+      description: "A timeline Event (ADR-0009, ADR-0020). `id` is stable; a lasting Event (motion, object.person, storage.low, disk.failing, disk.failed, analytics.degraded) is listed from its start, also on later days while it goes on, and gains `end` when it is over."
       properties:
         id: { type: integer, description: "Stable for the Event's life on this hive" }
-        camera: { type: string, description: "Empty for the hive's own Events (storage.low, disk.failing, disk.failed)" }
-        kind: { type: string, enum: [camera.online, camera.offline, camera.address_changed, camera.identity_changed, storage.low, disk.failing, disk.failed, motion, camera.degraded] }
+        camera: { type: string, description: "Empty for the hive's own Events (storage.low, disk.failing, disk.failed, analytics.degraded)" }
+        kind: { type: string, enum: [camera.online, camera.offline, camera.address_changed, camera.identity_changed, storage.low, disk.failing, disk.failed, motion, camera.degraded, object.person, analytics.degraded] }
         at: { type: string, format: date-time, description: "When it happened or began" }
         end: { type: string, format: date-time, description: "When it ended: equal to `at` for an instantaneous Event, absent while a lasting Event is still going on" }
-        data: { type: object, additionalProperties: true, description: "motion: `source` = camera | frames; storage.low: `free_bytes`, `min_free_gb`; disk.failing and disk.failed: `device`, `evidence` (DiskEvidence); camera.degraded: `reasons` at its start" }
+        data: { type: object, additionalProperties: true, description: "motion: `source` = camera | frames; storage.low: `free_bytes`, `min_free_gb`; disk.failing and disk.failed: `device`, `evidence` (DiskEvidence); camera.degraded: `reasons` at its start; object.person: ObjectEventData, which may still change while the Event goes on and a few seconds longer; analytics.degraded (object detection pauses for an hour after repeated failures, or does not start: user_refused): `reason` = user_refused | files_changed | directory_refused | protocol_version | unconfined | start_failed | timeout | memory | bad_answers | crash" }
+    ObjectEventData:
+      type: object
+      description: "The `data` of an Object event (ADR-0025): at most one Event of the kind per motion episode and camera, from the first keyframe with a person (which may lie a little before the motion Event's start) to the episode's end. No such Event means that no person was detected, never that nobody was there."
+      required: [episode, class, confidence, box]
+      properties:
+        episode: { type: integer, description: "The id of the motion Event" }
+        class: { type: string, description: "The model's own name for what it found; person for object.person", example: person }
+        confidence: { type: number, minimum: 0, maximum: 1, description: "The highest score seen in the episode" }
+        box:
+          type: array
+          items: { type: number, minimum: 0, maximum: 1 }
+          minItems: 4
+          maxItems: 4
+          description: "Where, in the keyframe with the highest score: left, top, right and bottom as fractions of the picture's width and height"
     CameraPatch:
       type: object
       properties:
@@ -583,6 +621,15 @@ components:
         codec: { type: string, example: H264 }
         width: { type: integer, description: "0: not known" }
         height: { type: integer }
+    DetectionSource:
+      type: object
+      description: "What the object detector looks at in this camera's motion episodes (ADR-0025, decision 2). Absent on a hive without a working detector, and while it is not known yet: up to a minute after the camera connected."
+      required: [source]
+      properties:
+        source: { type: string, enum: [keyframes, snapshots, none], description: "none: detection is off for this camera; keyframes and snapshot say why" }
+        keyframes: { type: string, enum: [codec, keyframes_sparse, keyframes_none, keyframes_undecodable], description: "Why the keyframes of the analysed stream do not serve: a codec the detector does not decode, more than 4 s apart, none for a minute, or none that can be decoded alone. Absent when they do" }
+        keyframe_interval_s: { type: number, description: "The usual time between two keyframes when it is over 4 s; absent before two of them" }
+        snapshot: { type: string, enum: [not_onvif, unsupported, no_jpeg, address_refused, redirect, unauthorized, login_downgrade, too_large, not_a_picture, no_answer], description: "Why the camera's own snapshot does not serve either: the camera was added by its RTSP address, it has none, the hive's detector takes no JPEG (not the camera's doing), the camera gives a URL the hive does not use (not http or https, a port that is not its own, http for a camera reached over https, over 2048 bytes), it answers with a redirect, it refuses the login, it wants the password in clear (Basic) although it has taken the login with Digest over RTSP (ADR-0017, decision 10), the picture is over 4 MiB or 3840x2160, what it sends is no usable JPEG, or it does not send it, or not within 5 s. Only with source none" }
     CameraCare:
       type: object
       description: "What camera care (#163) says about a camera, checked every 5 minutes. Bitrate, missing footage and reconnects cover the last hour; the clock and a stream change are single readings; the offline pattern covers a week. Each reason clears only past a level of its own, so it does not flap. One degraded episode is one camera.degraded Event, ended by camera.recovered."
@@ -590,6 +637,7 @@ components:
       properties:
         camera: { type: string }
         checked_at: { type: [string, "null"], format: date-time, description: "null before the first check (a few minutes after the hive starts)" }
+        detection: { $ref: "#/components/schemas/DetectionSource" }
         degraded: { type: boolean }
         since: { type: string, format: date-time, description: "The episode's start; absent while not degraded" }
         reasons:
@@ -1063,6 +1111,24 @@ paths:
         "200": { description: "OK", content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Event" } } } } }
         "400": { description: "`code: invalid`" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /v0/cameras/{id}/events/{event}/thumbnail:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: event, in: path, required: true, schema: { type: integer }, description: "The Event's id" }
+    get:
+      summary: "The picture of an Object event (viewer, as archive playback; capability analytics.objects)"
+      description: |
+        The JPEG crop around the person (ADR-0025), at most 320 pixels on its long side. It is stored
+        with the footage of its time and sealed and deleted with it. An Event may have none: there was
+        no footage at that moment, the disk was full, or the footage has been deleted since. While the
+        Event goes on, a better picture may replace it. Asking for one does not count as playback for
+        the automatic lock.
+      responses:
+        "200": { description: "OK", content: { image/jpeg: {} } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: "`code: no_thumbnail` — the camera has no such Event, or the Event no picture (any more); `code: not_found` — the camera is unknown", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "423": { $ref: "#/components/responses/ArchiveLocked" }
+        "503": { description: "`code: not_ready` — the archive is not available yet", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v0/cameras/{id}/ptz:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
@@ -1192,6 +1258,7 @@ paths:
   /v0/discovery/probe:
     post:
       summary: Read an ONVIF device's information and profiles with stream URLs (owner)
+      description: Every stream URL is on the host of the given address, whatever host the device names (ADR-0017). A profile without a usable rtsp or rtsps address is left out; when none is left the request fails with 502.
       requestBody:
         required: true
         content:
@@ -1210,7 +1277,7 @@ paths:
         "422":
           description: "`code: invalid`"
         "502":
-          description: "`code: camera_auth` when the camera rejected the credentials, `code: camera` otherwise"
+          description: "`code: camera_auth` when the camera rejected the credentials, `code: camera_redirect` when it answered with a redirect, which the hive does not follow, `code: camera` otherwise"
   /v0/actions:
     parameters:
       - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }

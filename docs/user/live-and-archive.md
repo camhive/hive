@@ -13,7 +13,8 @@ without video, which costs almost no traffic on mobile data. The choice is
 remembered on this device. There are no pages: scroll to see more cameras.
 Only tiles on screen stream; a tile scrolled away stops until it comes back.
 Each tile reports its state: Connecting, Live, Reconnecting, Camera offline or
-Disabled, and has a fullscreen button.
+Disabled, and has a fullscreen button. An offline camera's tile also says
+[why](cameras.md#why-a-camera-is-offline); open it to see what to do.
 
 Click a camera to **open** it. It moves to the top in a large player with the
 day's recordings on a timeline underneath (see [Archive](#archive)); the other
@@ -23,10 +24,8 @@ Every tile and every line of the list has a **Recordings** button (clock
 icon). It opens the camera at its timeline instead of live: pick a moment on
 the timeline to play it, or *Back to live*.
 
-- **Quality.** The label *Full* or *Reduced (plan)* tells you which stream you
-  get. Large tiles and the opened camera use the main stream; medium and small
-  tiles use the sub stream for everyone; remote viewing on the Free plan uses
-  the sub stream too. At home on your own network you always get full quality.
+- **Quality.** Large tiles and the opened camera use the main stream, at home
+  and away; medium and small tiles use the sub stream.
 - **Path.** Live video is WebRTC straight from the hive to your browser. At
   home the app sets the connection up with the hive directly; away from home
   the Camhive cloud passes the connection offer along. When both sides sit
@@ -34,9 +33,10 @@ the timeline to play it, or *Back to live*.
   is stored on the way.
 - **Reconnects** back off from 1 to 30 seconds. A camera that is offline on
   the hive shows as such instead of spinning.
-- **Session evicted.** Your plan allows a number of simultaneous remote
-  sessions. When a newer sign-in pushes you out, the page says so; close the
-  other device or upgrade.
+- **Session ended.** Your plan allows a number of simultaneous remote
+  sessions. When other devices use all of them, the page says so. Reload it to
+  go on here, or close another device: the page comes back by itself within
+  a quarter of an hour. An owner's device at home goes on without a session.
 - **Sound.** A camera that records sound (*Record sound* in the camera's
   *Edit* form, owners only) and has a microphone gets a speaker button on
   its tile, next to fullscreen, so it stays there in fullscreen too. Live
@@ -60,9 +60,7 @@ archive page. It starts live (or at the timeline, when opened with
 2. The **days** below the timeline run from the oldest footage to today, in
    your browser's time zone; days with footage are highlighted, the others
    cannot be picked. Picking an earlier day opens its recordings. *Stream*
-   switches between main and sub. Away from home on a plan with reduced
-   remote quality the timeline and playback always use the sub stream's
-   recordings.
+   switches between main and sub.
    Playback starts silent. *Sound off/on* plays the recorded sound next to
    the picture for cameras that record it; it is fetched only while sound is
    on (about 1 MB a minute). Exports always keep the sound. *Speed* plays at
@@ -88,7 +86,9 @@ archive page. It starts live (or at the timeline, when opened with
 5. **Events (n)** under the timeline lists the day's events, newest first:
    motion with how long it lasted, storage low, and camera status changes.
    Click one to play the recording from that moment. Motion that is still
-   going on says *ongoing*.
+   going on says *ongoing*. On a hive that
+   [detects persons](person-detection.md#what-the-app-shows), motion with a
+   person has a badge and a picture, and *Persons* lists only those.
 
 ### Motion
 
@@ -125,9 +125,9 @@ bandwidth at home.
 Owners and operators can cut a clip from the opened camera. Seek to the
 start, choose *Export from here*, enter the length in minutes and start. The
 hive writes an MP4 of the chosen stream without re-encoding and lists it under
-the player; download it from there. The maximum length comes from the owner's plan: 5 minutes on
-Free, 60 on Plus, unlimited on Pro. Local export on your own network is never
-limited by plan.
+the player; download it from there. Away from home the maximum length comes from the owner's plan: 60 minutes on
+Free, unlimited for a Supporter. Export on your own network is never limited by
+plan.
 
 The list of exports is per user and survives a restart of the hive. An export
 that was still running when the hive stopped shows as failed; start it again.
@@ -143,7 +143,7 @@ recording disk: old exports go first, then the oldest complete segments. Recordi
 stops because of retention; if the disk cannot be freed, the hive reports
 "storage low" and keeps going; the timeline of every camera shows when it
 began and, once space is back, when it ended.
-Downgrading a plan never deletes anything.
+The end of a plan never deletes anything.
 
 ### How long the disk lasts
 
@@ -285,6 +285,7 @@ encryption…** (it needs hive version 0.1.7 or later).
   files while the archive is unlocked.
 - **What a stolen disk still shows:** the last minutes of each camera that
   were not yet encrypted, when and how much each camera recorded (not what),
-  and the events. While the archive is unlocked the key is in the hive's
+  and the events, also that a person was detected, but not the person's picture.
+  While the archive is unlocked the key is in the hive's
   memory: a computer that hibernates, or swaps memory to disk, can write it
   there. On Windows, crash dumps an administrator switched on can hold it too.

@@ -1,0 +1,52 @@
+camhive-detect: a parameter set above max_pixels is an error.
+
+FFmpeg applies max_pixels when it allocates the picture. Its tables per
+macroblock or per coding block are allocated before that, for whatever size
+the SPS says. The sidecar reads the size itself first (detect/src/
+bitstream.cc), but that holds only while both read the same bits the same
+way, and a crafted stream can make them differ: for example, FFmpeg parses
+an H.264 SPS that it finds invalid a second time with the emulation
+prevention bytes left in. With this, FFmpeg keeps to the limit by itself.
+
+FFmpeg is LGPL-2.1-or-later, and so is this change.
+
+--- a/libavcodec/h264_ps.c
++++ b/libavcodec/h264_ps.c
+@@ -463,8 +463,9 @@
+ 
+     if ((unsigned)sps->mb_width  >= INT_MAX / 16 ||
+         (unsigned)sps->mb_height >= INT_MAX / 16 ||
+-        av_image_check_size(16 * sps->mb_width,
+-                            16 * sps->mb_height, 0, avctx)) {
++        /* camhive-detect, 2026-12: max_pixels here already. */
++        av_image_check_size2(16LL * sps->mb_width, 16LL * sps->mb_height,
++                             avctx->max_pixels, AV_PIX_FMT_NONE, 0, avctx)) {
+         av_log(avctx, AV_LOG_ERROR, "mb_width/height overflow\n");
+         goto fail;
+     }
+--- a/libavcodec/hevc/ps.c
++++ b/libavcodec/hevc/ps.c
+@@ -1314,8 +1314,9 @@
+         sps->bit_depth             = rf->bit_depth_luma;
+         sps->width                 = rf->pic_width_in_luma_samples;
+         sps->height                = rf->pic_height_in_luma_samples;
+-        if ((ret = av_image_check_size(sps->width,
+-                                       sps->height, 0, avctx)) < 0)
++        /* camhive-detect, 2026-12: max_pixels here already. */
++        if ((ret = av_image_check_size2(sps->width, sps->height, avctx->max_pixels,
++                                        AV_PIX_FMT_NONE, 0, avctx)) < 0)
+             return ret;
+ 
+         sps->pic_conf_win.left_offset   = rf->conf_win.left_offset;
+@@ -1338,8 +1339,9 @@
+ 
+         sps->width  = get_ue_golomb_long(gb);
+         sps->height = get_ue_golomb_long(gb);
+-        if ((ret = av_image_check_size(sps->width,
+-                                       sps->height, 0, avctx)) < 0)
++        /* camhive-detect, 2026-12: max_pixels here already. */
++        if ((ret = av_image_check_size2(sps->width, sps->height, avctx->max_pixels,
++                                        AV_PIX_FMT_NONE, 0, avctx)) < 0)
+             return ret;
+ 
+         sps->conformance_window = get_bits1(gb);

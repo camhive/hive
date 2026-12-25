@@ -11,6 +11,9 @@ cloud only after you claim it.
 - Linux (x86-64 or ARM64, systemd) or Windows 10/11 (x86-64). Windows on
   ARM is not supported: the video engine has no build for it.
   A Raspberry Pi 4 or 5 with 64-bit Debian works well for a home.
+- [Person detection](person-detection.md) needs Linux and hive v0.1.13 or newer;
+  a hive on Windows does not have it yet. Which Linux versions it needs is
+  [on its page](person-detection.md#which-linux).
 - A disk for recordings. Budget roughly 1 GB per camera per hour at 1080p
   H.264; a 1 TB disk holds about a month of one camera, or a week of four.
 - Outbound internet to `gw.camhive.app:8443` and `relay.camhive.app:8444`.
@@ -28,7 +31,10 @@ The package installs the hive and its video engine in `/usr/lib/camhive`
 (`hive`, `mediamtx`), links `/usr/bin/hive` there, registers the
 `camhive-hive` service and starts it. Data lives in `/var/lib/camhive`, the
 configuration in `/etc/camhive/hive.yaml`. Licences are in
-`/usr/share/doc/camhive-hive`.
+`/usr/share/doc/camhive-hive`. The package also makes a system user
+`camhive-detect`, which nobody can log in as.
+[Person detection](person-detection.md) runs as this user, so that it cannot
+read your recordings or settings.
 
 Then claim:
 
@@ -38,12 +44,22 @@ sudo hive claim --api https://api.camhive.app
 
 ## Linux from the archive (any distribution, Raspberry Pi)
 
-Download `hive_<version>_linux_<arch>.tar.gz` and unpack it. It contains
-`hive` and the video engine `mediamtx`; keep them in the same directory, the
-hive looks for the engine next to itself. For example:
+Download `hive_<version>_linux_<arch>.tar.gz` and unpack all of it into a
+directory of its own; delete an older archive in your download folder first.
+The files belong together: the hive looks for the others beside itself, and
+`bundle.json` lists what belongs to this version. Copying single files out of
+the archive gives a hive without some of its features.
 
 ```bash
-sudo install -m 755 hive mediamtx /usr/local/bin/
+sudo mkdir -p /usr/local/lib/camhive
+```
+
+```bash
+sudo tar -xzf hive_*_linux_*.tar.gz -C /usr/local/lib/camhive --no-same-owner
+```
+
+```bash
+sudo ln -sf /usr/local/lib/camhive/hive /usr/local/bin/hive
 ```
 
 If recordings should go to another disk (typical on a Raspberry Pi with a USB
@@ -197,6 +213,9 @@ together), then from an **administrator** PowerShell:
 cd 'C:\Program Files\Camhive'; .\hive.exe install; .\hive.exe claim --api https://api.camhive.app; .\hive.exe start
 ```
 
+A hive on Windows records, plays and notifies of motion like any other, but has
+no [person detection](person-detection.md) yet.
+
 Data lives in `C:\ProgramData\Camhive`. The service is called `camhive-hive`
 and shows as "Camhive Hive" in Services.
 
@@ -228,7 +247,7 @@ disk.
 |---|---|
 | `hive status` | `running`, `stopped` or `unknown`, then what the running hive reports: its version, the last update or rollback, the version on offer, whether this command is older than the hive, and one `lan: https://<address>:<port>` line per local address (for opening the hive [without internet](connection.md#without-internet-opening-the-hive-by-its-address)). Exits 0 whether or not a hive answers, 1 only when the service state cannot be read; scripts read the first line |
 | `hive start` / `stop` / `restart` | Control the service |
-| `hive install` / `uninstall` | Register or remove the service; footage is kept. The service runs `hive-updater`, which runs the hive (see Upgrading) |
+| `hive install` / `uninstall` | Register or remove the service; footage is kept, and on Linux the system user `camhive-detect` that `install` makes. The service runs `hive-updater`, which runs the hive (see Upgrading) |
 | `hive run` | Run in the foreground (for trying things out) |
 | `hive diag` | Write a diagnostic bundle, see [Troubleshooting](troubleshooting.md) |
 | `hive version` | Version, commit and build date of this command, marked `(this binary)`, then the running hive's version; `hive --version` prints only the first line |
@@ -331,11 +350,35 @@ hive runs there (stopped or still starting). Without the right to read
 127.0.0.1:16016` and ask there; if `listen_addr` was moved, run them with
 `sudo`. Hives on
 v0.1.4 or older have no updater yet and need one manual install of the new
-package or archive:
+package or archive. So does a hive that you installed as v0.1.12 or older, once,
+to get [person detection](person-detection.md): its updater installs the new
+version without the detector.
 
 - **deb or rpm:** install the new package. The service, its data directory
   (`CAMHIVE_DATA_DIR`), identity, configuration and recordings are kept;
   a service that ran the hive directly is moved to the updater.
-- **Archive:** put `hive`, `hive-updater` and `mediamtx` from the new
-  archive in place of the old ones, then `sudo hive install` (moves the
-  service to the updater if it was not) and `sudo hive restart`.
+- **Archive:** unpack the new archive as in
+  [Linux from the archive](#linux-from-the-archive-any-distribution-raspberry-pi),
+  then set the service up again, once, so that it runs the new files and
+  gets what newer versions need (`hive-updater`, the system user
+  `camhive-detect`, its own control group). Recordings, settings and the claim
+  stay.
+
+  If you installed with `CAMHIVE_DATA_DIR`, repeat it with the same
+  directory, or the hive starts on an empty one:
+
+  ```bash
+  sudo hive stop && sudo hive uninstall && sudo CAMHIVE_DATA_DIR=/media/usb/camhive hive install && sudo hive start
+  ```
+
+  Only if you installed without it:
+
+  ```bash
+  sudo hive stop && sudo hive uninstall && sudo hive install && sudo hive start
+  ```
+
+  If your hive was in `/usr/local/bin` before, delete the old `mediamtx` and
+  `hive-updater` there. For later versions unpack the archive into the same
+  directory and run `sudo hive restart`. Always unpack the whole archive: a
+  mix of two versions is not taken over, and the hive goes on with the
+  version it ran before (its activity shows "Update refused").

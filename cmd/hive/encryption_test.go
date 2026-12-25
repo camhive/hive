@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"os"
@@ -107,6 +108,45 @@ func TestASealingPassRunsOnlyWhileEncryptionIsOn(t *testing.T) {
 	sealOnce(ctx, vault, idx, root, exports, func(error) {}, log)
 	if sealed := countSealedIn(t, dir); sealed != 1 {
 		t.Fatalf("sealed %d, want the closed one (the newest is being written)", sealed)
+	}
+}
+
+// #250: a hive that stops in the middle of a pass reported its own stop as two
+// errors, and as failed writes to the disk's health. A disk that fails while
+// nothing stops is still reported.
+func TestAHiveThatStopsReportsNoSealingFailure(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "cam_1", "main")
+	_ = os.MkdirAll(dir, 0o750)
+	for _, name := range []string{"2026-11-16_08-00-00-000000_Z.mp4", "2026-11-16_08-02-00-000000_Z.mp4"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("footage"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "hive.db"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := archivekey.New(t.TempDir())
+	if err := vault.Enable(testPassphrase); err != nil {
+		t.Fatal(err)
+	}
+	idx := archive.NewIndex(st, archive.WithOpener(vault.OpenSegment))
+	exports := export.NewManager(t.TempDir(), nil, st.Exports(), export.WithVault(vault))
+	_ = st.Close() // as a stop leaves it, and every pass now fails
+	pass := func(ctx context.Context) (failures int, logged string) {
+		var log bytes.Buffer
+		sealOnce(ctx, vault, idx, root, exports, func(error) { failures++ }, slog.New(slog.NewTextHandler(&log, nil)))
+		return failures, log.String()
+	}
+
+	if failures, logged := pass(context.Background()); failures == 0 || logged == "" {
+		t.Fatalf("a pass that fails while the hive runs: %d failures, log %q", failures, logged)
+	}
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	if failures, logged := pass(stopped); failures != 0 || logged != "" {
+		t.Fatalf("a stop reported %d failures and logged %q", failures, logged)
 	}
 }
 

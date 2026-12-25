@@ -122,11 +122,17 @@ func (s *Store) applyMigration(ctx context.Context, version int, name, body stri
 	return tx.Commit()
 }
 
+// ErrReadOnly says that the store of ReadOnly cannot take a secret.
+var ErrReadOnly = errors.New("store: opened for reading only")
+
 // seal encrypts a secret: nonce || ciphertext.
-func (s *Store) seal(plain string) []byte {
+func (s *Store) seal(plain string) ([]byte, error) {
+	if s.aead == nil {
+		return nil, ErrReadOnly
+	}
 	nonce := make([]byte, s.aead.NonceSize())
 	_, _ = rand.Read(nonce)
-	return s.aead.Seal(nonce, nonce, []byte(plain), nil)
+	return s.aead.Seal(nonce, nonce, []byte(plain), nil), nil
 }
 
 // unseal reverses seal.

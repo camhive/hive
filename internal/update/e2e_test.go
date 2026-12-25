@@ -1,10 +1,9 @@
 package update_test
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -42,35 +41,46 @@ func standIns(t *testing.T, dir string) {
 	}
 }
 
-func tarDir(t *testing.T, dir string) []byte {
+// tarDir packs the bundle in dir; with extra files (#204) it carries a
+// manifest of everything.
+func tarDir(t *testing.T, dir string, extra ...update.BundleFile) []byte {
 	t.Helper()
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
+	files := make([]update.BundleFile, 0, len(update.BundleFiles)+len(extra))
 	for _, n := range update.BundleFiles {
-		data, err := os.ReadFile(filepath.Join(dir, n))
+		files = append(files, update.BundleFile{Name: n, Role: update.Executable})
+	}
+	files = append(files, extra...)
+	entries := make([]entry, 0, len(files)+1)
+	for i, f := range files {
+		body := read(t, filepath.Join(dir, f.Name))
+		files[i].SHA256 = sum(body)
+		entries = append(entries, entry{name: "bundle/" + f.Name, body: body})
+	}
+	if len(extra) > 0 {
+		raw, err := update.NewManifest(runtime.GOOS, files)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = tw.WriteHeader(&tar.Header{Name: "bundle/" + n, Mode: 0o755, Size: int64(len(data))})
-		_, _ = tw.Write(data)
+		entries = append(entries, entry{name: "bundle/" + update.ManifestName, body: string(raw)})
 	}
-	_ = tw.Close()
-	_ = gz.Close()
-	return buf.Bytes()
+	return tarOf(t, entries)
 }
 
 // ADR-0005/0018 done-when: a real hive updates over signed metadata, and a
-// broken build rolls back on its own, within the health timeout.
+// broken build rolls back on its own, within the health timeout. The first
+// update brings a sidecar and its model in a bundle with a manifest (#204).
 func TestRealHiveUpdatesAndABrokenBuildRollsBack(t *testing.T) {
 	if testing.Short() || runtime.GOOS == "windows" {
 		t.Skip("integration test (builds the hive; shell stand-ins)")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	port := testports.Get(t, 1)[0]
+	ports := testports.Get(t, 4) // the engine's too: on their defaults a hive of this machine may answer
+	port := ports[0]
 	data := t.TempDir()
-	if err := os.WriteFile(filepath.Join(data, "hive.yaml"), []byte("listen_addr: 127.0.0.1:"+strconv.Itoa(port)+"\ntls_listen_addr: \"\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(data, "hive.yaml"), fmt.Appendf(nil,
+		"listen_addr: 127.0.0.1:%d\ntls_listen_addr: \"\"\nengine_api_port: %d\nengine_webrtc_port: %d\nengine_webrtc_udp_port: %d\n",
+		port, ports[1], ports[2], ports[3]), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CAMHIVE_DATA_DIR", data)
@@ -92,7 +102,13 @@ func TestRealHiveUpdatesAndABrokenBuildRollsBack(t *testing.T) {
 	}
 	repo := newRepo(t)
 	platform := update.Platform()
-	repo.release(t, platform, "0.1.91", tarDir(t, v91), nil)
+	for name, body := range map[string]string{sidecar: "#!/bin/sh\nexit 0\n", model: "7767517\n"} {
+		if err := os.WriteFile(filepath.Join(v91, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo.release(t, platform, "0.1.91", tarDir(t, v91,
+		update.BundleFile{Name: sidecar, Role: update.Executable}, update.BundleFile{Name: model, Role: update.Data}), nil)
 
 	var mu sync.Mutex
 	var events []string
@@ -132,6 +148,15 @@ func TestRealHiveUpdatesAndABrokenBuildRollsBack(t *testing.T) {
 	}
 	waitFor("0.1.91 applied", running("0.1.91"))
 	waitFor("applied reported", func() bool { mu.Lock(); defer mu.Unlock(); return len(events) == 1 && events[0] == "update.applied" })
+
+	if files, err := update.Files(filepath.Dir(versions.File(v(t, "0.1.91"), "hive"))); err != nil || len(files) != 5 {
+		t.Fatalf("installed files = %+v, %v", files, err)
+	}
+	for name, exec := range map[string]bool{sidecar: true, model: false} {
+		if st, err := os.Stat(versions.File(v(t, "0.1.91"), name)); err != nil || (st.Mode().Perm()&0o111 != 0) != exec {
+			t.Fatalf("%s: %v, %v", name, st, err)
+		}
+	}
 
 	repo.release(t, platform, "0.1.92", tarDir(t, v92), nil)
 	started := time.Now()

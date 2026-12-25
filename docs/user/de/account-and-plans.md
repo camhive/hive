@@ -24,42 +24,52 @@ Versuchen für 15 Minuten gesperrt.
 
 ## Tarife
 
-Camhive ist ein Abonnement pro Konto; jeder Hive, der Ihnen gehört, ist bis zur
-Anzahl des Tarifs enthalten. Kameras werden nie gezählt, Datenverkehr wird nie
-gemessen.
+Camhive ist kostenlos, und Free ist das ganze Produkt: beliebig viele Kameras,
+Aufnahme, Livebild und Archiv in voller Qualität zu Hause und unterwegs,
+lokaler Export, Bewegung, [Personenerkennung](person-detection.md) bei einem
+Hive unter Linux, Benachrichtigungen. Kameras werden nie gezählt,
+Datenverkehr wird nie abgerechnet oder begrenzt.
 
-| | Free | Plus | Pro |
-|---|---|---|---|
-| Preis | 0 | 5 €/Monat · 50 €/Jahr | 12 €/Monat · 120 €/Jahr |
-| Hives | 1 | 3 | 10 (+2 €/Monat für jeden weiteren) |
-| Kameras, Ansehen im eigenen Netz, lokaler Export | unbegrenzt | unbegrenzt | unbegrenzt |
-| Nutzer des Kontos (inkl. Besitzer) | 3 | 5 | 15 |
-| Gleichzeitige Fernsitzungen | 2 | 4 | 10 |
-| Fernzugriff | reduzierte Qualität (Substream) | volle Qualität | volle Qualität |
-| Kamerafreigaben (Empfänger) | 2 | 5 | 15 |
-| Fernexport | 5/Tag, bis 5 Min. | unbegrenzt, bis 60 Min. | unbegrenzt, API |
-| Benachrichtigungen | E-Mail + Push, 1 Push-Gerät | E-Mail + Push, 5 Push-Geräte | E-Mail + Push, 20 Push-Geräte, + Webhooks (geplant) |
-| Analyse | Bewegung | + Objekterkennung (geplant) | + Gesichter/Kennzeichen, Suche (geplant) |
-| Früher Zugang zu Updates | | | ja |
+Grenzen gibt es nur dort, wo unsere Cloud die Arbeit macht:
 
-Eine Fernsitzung ist ein Gerät, das einen Hive über Camhive nutzt: Das Öffnen
-der Reiter *Kameras* oder *Einstellungen* eines Hives belegt eine davon, auch zu
-Hause, und der Offline-Zugang, den die App für einen Besitzer bereithält, eine
-weitere.
+| | Free | Supporter |
+|---|---|---|
+| Hives | 3 | 10 |
+| Personen, mit denen Sie Kameras teilen | 5 | 15 |
+| Fernsitzungen gleichzeitig, pro Hive | 4 | 10 |
+| Längster Export aus der Ferne | 60 Minuten | unbegrenzt |
+| Geräte mit Push-Benachrichtigungen | 5 | 20 |
 
-*Tarif* zeigt Ihren aktuellen Tarif, Zusatzpakete und die Vergleichstabelle,
-so wie die Cloud sie liefert; die Zahlen dort gelten, falls diese Seite
-hinterherhinkt.
+Eine Fernsitzung ist ein Gerät oder ein Browser, der einen Hive über Camhive
+nutzt. Egal wie viele Tabs offen sind, er belegt eine, und 15 Minuten nach der
+letzten Nutzung des Hives keine mehr. Ein Gerät mehr beendet die Sitzung, deren
+letzte Erneuerung am längsten zurückliegt. Das betroffene Gerät meldet das und bekommt wieder
+eine Sitzung, sobald eine frei ist oder Sie die Seite neu laden. Ein Gerät des
+Besitzers, das zu Hause ist, läuft auch ohne Sitzung weiter, notfalls mit der
+[lokalen Anmeldung](connection.md), die Sie eingerichtet haben.
 
-**Während der Beta** vergeben wir bezahlte Tarife selbst, und Promo-Codes
-funktionieren; Kartenzahlung kommt später. Geben Sie einen Code unter *Tarif*
-→ *Einlösen* ein; jeder Code gilt einmal pro Konto.
+Jede vorzeitig beendete Sitzung zählt, ob durch ein Gerät mehr oder von Hand
+beendet: Nach etwa zehn auf einem Hive innerhalb einer Stunde, auch Ihren
+eigenen, wartet ein Gerät ohne Sitzung bis zu einer Stunde auf eine neue. Das
+Ansehen zu Hause geht für den Besitzer währenddessen weiter.
 
-**Wenn ein Tarif endet,** wird nichts gelöscht. Überzählige Hives ruhen (sie
-zeichnen weiter auf und bleiben in Ihrem Netz erreichbar), überzählige
-Mitglieder werden deaktiviert, Fernsitzungen fallen auf die Anzahl von Free
-zurück. Ein erneutes Upgrade stellt alles wieder her. Sie erhalten Hinweise 14,
-7 und 1 Tag vor Ablauf.
+**Supporter** ist ein freiwilliger Beitrag zu den Kosten unserer Cloud. Er
+erhöht diese Grenzen und ändert sonst nichts; Free wird nichts vorenthalten.
+Supporter bekommen von uns einen Code: Geben Sie ihn unter *Tarif* →
+*Einlösen* ein. Jeder Code gilt einmal pro Konto. Ob und wie Sie Supporter
+werden können, steht auf der Preisseite der Website.
+
+*Tarif* zeigt die Grenzen, die gerade für Ihr Konto gelten, so wie die Cloud
+sie liefert; die Zahlen dort gelten, falls diese Seite hinterherhinkt.
+
+**Wenn die Zeit als Supporter endet,** gelten für Sie wieder die Grenzen von
+Free, und nichts wird gelöscht. Ihre Hives bleiben verbunden, und die Personen,
+mit denen Sie teilen, behalten ihren Zugriff; Sie können nur keine weiteren
+hinzufügen, bis Sie unter der Grenze sind. Von Ihren Geräten mit Push erhalten
+die fünf neuesten weiter Nachrichten, und ein Export von unterwegs ist wieder
+höchstens 60 Minuten lang.
+
+Webhooks sind für alle geplant; gebaut sind sie noch nicht.
 
 ## Benachrichtigungen
 
@@ -76,6 +86,7 @@ versagt* und *Kamera braucht Aufmerksamkeit* (siehe [Fehlerbehebung](troubleshoo
 | Wieder online | nach einer Offline-Benachrichtigung, wenn die Kamera oder der Hive zurück ist, auf denselben Kanälen | wie die Offline-Benachrichtigung |
 | Wenig Speicher | wenn die Archivfestplatte den von Ihnen eingestellten freien Platz nicht mehr halten kann; und *wieder genug Speicher*, wenn wieder Platz ist, auf denselben Kanälen | E-Mail und Push |
 | Bewegung | wenn an einer Kamera Bewegung beginnt, die eine Wartezeit lang (10 Minuten, wenn Sie nichts ändern) ruhig war; nach einer Push-Meldung schweigt die Kamera, bis sie so lange ruhig war | Push (E-Mail ist aus) |
+| Person erkannt | wenn ein Hive, der Personen erkennt, in einer Bewegung eine findet: anstelle der Meldung dieser Bewegung, nie zusätzlich (siehe [Jede Bewegung oder nur Personen](#jede-bewegung-oder-nur-personen)) | wie Bewegung |
 
 Push braucht zuerst ein Gerät (siehe unten); bis dahin erhalten Sie nur E-Mails.
 
@@ -98,6 +109,41 @@ Bewegung hat ein **Wann**:
 
 Zusammenfassungen gelten je Hive und in Ihrer Zeitzone. Offline- und
 Speicherhinweise kommen immer sofort, weil Sie dann handeln müssen.
+
+### Jede Bewegung oder nur Personen
+
+Bei einem Hive, der Personen erkennt, hat jede Kamera die Auswahl
+**Benachrichtigen bei**: Öffnen Sie die Kamera auf der Seite ihres Hives und
+wählen Sie *Benachrichtigungen*.
+
+- *Jeder Bewegung* (Standard): Bewegung wird wie in der Tabelle oben
+  gemeldet. Findet der Hive dann eine Person, meist innerhalb von Sekunden,
+  ändert sich die Benachrichtigung auf Ihrem Telefon in *Person erkannt an
+  Haustür*, ohne zweiten Ton. Auf eine schon gesendete E-Mail folgt keine
+  zweite. Solange die Wartezeit eine Bewegung zurückhält, gilt das auch für
+  eine Person darin.
+- *Nur Personen*: Bewegung allein wird nicht gemeldet, eine Person schon. Die
+  Wartezeit wartet dann nur auf eine Zeit ohne Personen; ein Baum im Wind
+  verdeckt also nicht den Besucher dahinter.
+
+Was Sie auch wählen: Eine Bewegung ergibt höchstens eine Benachrichtigung,
+und Ruhezeiten, *Zu Hause*, Zusammenfassungen, Tageslimit und
+Stummschaltungen gelten für Personen wie für jede Bewegung. Eine
+Zusammenfassung zählt sie eigens: *14 Bewegungen an 3 Kameras, erste 08:12,
+letzte 17:40, Person erkannt in 2*.
+
+*Nur Personen* schweigt nie, weil niemand hingesehen hat. Konnte der Hive
+eine Bewegung nicht auf Personen prüfen, etwa weil die Erkennung pausiert,
+während der Computer ausgelastet ist, bekommen Sie die Bewegung gemeldet, mit
+dem Satz *Die Personenerkennung hat diese Bewegung nicht geprüft.* Dasselbe
+gilt für einen Hive, der keine Personen (mehr) erkennen kann, und für eine
+Kamera, deren Bild er dafür nicht verwenden kann: Dann sagt die Seite der
+Kamera, warum, und
+[was einzustellen ist](cameras.md#personenerkennung-und-das-video-der-kamera).
+Steht in einer Bewegungsmeldung nichts von einer Person,
+heißt das nicht, dass niemand da war: Die Erkennung kann jemanden übersehen.
+Wie gut sie ist und wann sie pausiert, steht auf
+[ihrer eigenen Seite](person-detection.md).
 
 ### Ausfälle erinnern, bis Sie Bescheid wissen
 
@@ -216,16 +262,16 @@ Auf dem Hive selbst hat jede Kamera eine **Bewegungsempfindlichkeit** und
 beruhigt sich an einem windigen Tag von selbst; siehe
 [Kameras](cameras.md#bewegungsempfindlichkeit).
 
-- **Kanäle.** Jeder Tarif enthält E-Mail und Push. Webhooks für Pro sind
+- **Kanäle.** Jeder Tarif enthält E-Mail und Push. Webhooks sind
   geplant (#111).
 - **Push-Geräte.** Wählen Sie unter *Push auf Ihren Geräten* in jedem Browser
   und auf jedem Handy, das Benachrichtigungen bekommen soll,
   *Push-Benachrichtigungen auf diesem Gerät erhalten* und erlauben Sie
-  Benachrichtigungen, wenn der Browser fragt. Free enthält ein Gerät, Plus
-  fünf, Pro zwanzig. Die Liste zeigt Ihre Geräte; entfernen Sie eines, das Sie
-  nicht mehr nutzen. Nach einem Wechsel in einen kleineren Tarif bleiben die
-  Geräte über dem neuen Limit erhalten, bekommen aber nichts (markiert mit
-  *über dem Limit Ihres Tarifs*), bis Sie upgraden oder ein anderes entfernen.
+  Benachrichtigungen, wenn der Browser fragt. Free enthält fünf
+  Geräte, Supporter zwanzig. Die Liste zeigt Ihre Geräte; entfernen Sie eines,
+  das Sie nicht mehr nutzen. Endet die Zeit als Supporter, bleiben die Geräte
+  über dem Limit erhalten, bekommen aber nichts (markiert mit *über dem Limit
+  Ihres Tarifs*), bis Sie ein anderes entfernen.
   *Testbenachrichtigung senden* (einmal pro Minute) prüft, ob Push Ihre Geräte
   erreicht. Ein Tippen auf eine Benachrichtigung öffnet die Kamera (bei
   Bewegung mit den Aufnahmen dieses Tages) oder den Hive.
@@ -249,7 +295,9 @@ beruhigt sich an einem windigen Tag von selbst; siehe
 - **Je Kamera.** Öffnen Sie die Kamera auf der Seite ihres Hives und wählen
   Sie *Benachrichtigungen*, um Bewegungsbenachrichtigungen für diese Kamera
   auszuschalten oder ihre Wartezeit einzustellen: wie lange sie ruhig sein
-  muss, bevor sie Sie wieder benachrichtigen darf (1 bis 60 Minuten).
+  muss, bevor sie Sie wieder benachrichtigen darf (1 bis 60 Minuten). Erkennt
+  der Hive Personen, wählen Sie dort auch [jede Bewegung oder nur
+  Personen](#jede-bewegung-oder-nur-personen).
 - **Bewegung, während der Hive offline ist,** wird nicht nachträglich
   gemeldet; sie steht auf der Zeitleiste des Hives. Eine Benachrichtigung über
   Bewegung kommt innerhalb von Sekunden oder gar nicht.
@@ -257,14 +305,16 @@ beruhigt sich an einem windigen Tag von selbst; siehe
   welche Kamera, der Name der Kamera, die Art des Ereignisses, wann, wie viel
   Platz frei war (nur bei wenig Speicher), wie die Bewegung erkannt wurde
   (Kamera oder Bild) und ob sie zugestellt wurde; zu jeder Bewegung, von der
-  sie erfährt: welcher Hive und welche Kamera, wann und auf welche
-  Zusammenfassung sie wartet, damit sie zählen und die Wartezeit einhalten
+  sie erfährt: welcher Hive und welche Kamera, wann, ob der Hive nach
+  Personen gesucht und eine erkannt hat und auf welche Zusammenfassung sie
+  wartet, damit sie zählen und die Wartezeit einhalten
   kann; von stillen Bewegungen, die auf eine Zusammenfassung warten, nur ihre
   Zahl je Hive; zu jedem Ausfall: welcher Hive und welche Kamera, welche
   Art, wann er begann und endete, wie viele Erinnerungen gesendet wurden,
   wann Ihnen zuletzt davon gesagt wurde und wann Sie *Ich weiß Bescheid*
   gedrückt haben; zu jeder Stummschaltung: was sie
-  umfasst und bis wann. Nie ein Bild oder Video, nie, wer zu Hause ist.
+  umfasst und bis wann. Nie ein Bild oder Video, nie, wo im Bild eine Person
+  ist oder wie sicher sich der Hive war, nie, wer zu Hause ist.
   Diese Einträge werden nach 30 Tagen gelöscht (ein Ausfall 30 Tage nach
   seinem Ende, eine Stummschaltung 30 Tage nach ihrem Ende).
 - **Uhrzeiten** in Benachrichtigungen stehen in Ihrer Zeitzone. Die App
@@ -273,8 +323,6 @@ beruhigt sich an einem windigen Tag von selbst; siehe
   alle anderen UTC.
 - Nur der Besitzer eines Hives bekommt dessen Benachrichtigungen; Mitglieder
   mit freigegebenen Kameras noch nicht.
-- Ein Hive, der nach dem Ende eines Tarifs ruht, sendet keine
-  Benachrichtigungen, bis er wieder aktiv ist.
 
 ## Aktivität
 

@@ -1,7 +1,8 @@
-// Rate limits on the hive (local sign-in, archive unlock) say in Retry-After
-// how long they last. The app is always cross-origin to the hive and the
-// header is not CORS-safelisted: hives up to v0.1.7 do not expose it, so the
-// browser hides it and the app must not pretend to know.
+// Rate limits on the hive (local sign-in, archive unlock) and in the cloud
+// (access, #189) say in Retry-After how long they last. The app is always
+// cross-origin to both and the header is not CORS-safelisted: hives up to
+// v0.1.7 do not expose it, so the browser hides it and the app must not
+// pretend to know.
 import type { TFunction } from "i18next";
 
 /** Seconds from Retry-After, or null when the browser cannot see it or it is not a number of seconds. */

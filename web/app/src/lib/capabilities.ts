@@ -8,6 +8,7 @@
  * the app.
  */
 export const SINCE = {
+  "analytics.objects": "0.1.13", // the first release whose Linux bundles carry the detector (#225); move it if 0.1.13 goes out without (docs/operations/release.md)
   "archive.autolock": "0.1.10",
   "archive.delete": "0.1.3",
   "archive.encryption": "0.1.7",

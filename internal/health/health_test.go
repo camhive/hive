@@ -2,14 +2,18 @@ package health_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/camhive/hive/internal/domain/camera"
 	"github.com/camhive/hive/internal/health"
+	"github.com/camhive/hive/internal/pull"
 	"github.com/camhive/hive/internal/video"
 )
 
@@ -360,5 +364,104 @@ func TestASlowFirstConnectIsNoOutageButADropStillIs(t *testing.T) {
 	_ = m2.Poll(ctx)
 	if got := rec.kinds(); len(got) != 5 || got[3] != "camera.offline:"+string(a.ID) || got[4] != "camera.offline:"+string(b.ID) {
 		t.Fatalf("after the grace: %v", got)
+	}
+}
+
+// An offline stream says why the camera is not connected and when that was
+// last tried; the reason comes with the first failed attempt, follows each
+// new one and is gone with the video (ADR-0015, decision 5).
+func TestMonitorSaysWhyAStreamIsNotConnected(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	c := cam(t, "Gate")
+	id := string(c.ID)
+	eng := &statusEngine{status: map[string]video.Status{}, err: map[string]error{}}
+	m := health.New(&memStore{cams: []camera.Camera{c}}, eng, health.Options{Now: func() time.Time { return now }})
+	poll := func() *pull.Failure {
+		t.Helper()
+		now = now.Add(5 * time.Second)
+		if err := m.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return m.Camera(id).Streams["main"].NotConnected
+	}
+	want := func(got *pull.Failure, reason pull.Reason, at time.Time) {
+		t.Helper()
+		if got == nil || got.Reason != reason || !got.At.Equal(at) {
+			t.Fatalf("not connected: %+v, want %s at %v", got, reason, at)
+		}
+	}
+	if got := poll(); got != nil {
+		t.Fatalf("before the first attempt ended: %+v", got)
+	}
+	tried := now
+	eng.set(id, "main", video.Status{Failure: &pull.Failure{Reason: pull.LoginRefused, At: tried}}, nil)
+	want(poll(), pull.LoginRefused, tried)
+	eng.set(id, "main", video.Status{Failure: &pull.Failure{Reason: pull.Unreachable, At: tried.Add(time.Minute)}}, nil)
+	want(poll(), pull.Unreachable, tried.Add(time.Minute))
+
+	eng.set(id, "main", video.Status{Ready: true}, nil)
+	if got := poll(); got != nil {
+		t.Fatalf("online: %+v", got)
+	}
+	// One bad poll is noise: the stream is online still, and says no reason.
+	eng.set(id, "main", video.Status{Failure: &pull.Failure{Reason: pull.StreamMissing, At: now}}, nil)
+	if got := poll(); got != nil {
+		t.Fatalf("one bad poll: %+v", got)
+	}
+	if got := poll(); got == nil || got.Reason != pull.StreamMissing {
+		t.Fatalf("offline: %+v", got)
+	}
+	// The hive's own engine does not answer: that is no word about the camera.
+	eng.set(id, "main", video.Status{}, video.ErrNotReady)
+	got := poll()
+	want(got, pull.Engine, now)
+	// The engine runs and does not know the stream yet: nothing was tried.
+	eng.set(id, "main", video.Status{}, fmt.Errorf("camera: %w", video.ErrNotFound))
+	if got := poll(); got != nil {
+		t.Fatalf("not added yet: %+v", got)
+	}
+}
+
+// Whether the login travels in clear is told of an online stream and of an
+// offline one, as long as the engine says so (ADR-0017, decision 10).
+func TestMonitorSaysThatALoginTravelsInClear(t *testing.T) {
+	c := cam(t, "Gate")
+	eng := &statusEngine{status: map[string]video.Status{}, err: map[string]error{}}
+	m := health.New(&memStore{cams: []camera.Camera{c}}, eng, health.Options{})
+	for _, step := range []struct {
+		status video.Status
+		err    error
+		want   bool
+	}{
+		{video.Status{Ready: true, LoginInClear: true}, nil, true},
+		{video.Status{LoginInClear: true}, nil, true},
+		{video.Status{}, video.ErrNotReady, true}, // no word about the camera
+		{video.Status{Ready: true}, nil, false},
+	} {
+		eng.set(string(c.ID), "main", step.status, step.err)
+		if err := m.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.Camera(string(c.ID)).Streams["main"].LoginInClear; got != step.want {
+			t.Fatalf("%+v, %v: in clear %v, want %v", step.status, step.err, got, step.want)
+		}
+	}
+}
+
+// The engine writes its messages itself: no login in them reaches the API.
+func TestMonitorKeepsLoginsOutOfTheLastError(t *testing.T) {
+	c := cam(t, "Gate")
+	eng := &statusEngine{status: map[string]video.Status{}, err: map[string]error{}}
+	eng.set(string(c.ID), "main", video.Status{}, errors.New(`video: status: {"error":"source rtsp://admin:hunter2@10.0.0.9:554/ch1 failed"}`))
+	m := health.New(&memStore{cams: []camera.Camera{c}}, eng, health.Options{})
+	if err := m.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(m.Camera(string(c.ID)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(raw); strings.Contains(s, "hunter2") || !strings.Contains(s, "10.0.0.9:554/ch1 failed") {
+		t.Fatalf("health: %s", s)
 	}
 }

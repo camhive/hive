@@ -48,7 +48,7 @@ func TestAnAssembledHiveRefusesARevokedOfflineTokenWithoutTheCloud(t *testing.T)
 	}
 	before := hiveagent.New(hiveagent.Deps{Store: st, Verifier: auth.NewVerifier("hv_test", nil), License: hiveagent.NewLicensing(nil)})
 	keys, _ := json.Marshal(map[string]any{"keys": auth.Keys{"k1": iss.PublicKey()}})
-	lic, _ := iss.IssueLicense(auth.License{HiveID: "hv_test", Entitlements: entitlements.OnPlan(entitlements.PlanPro).Set, IssuedAt: now, ExpiresAt: now.Add(auth.LicenseTTL)})
+	lic, _ := iss.IssueLicense(auth.License{HiveID: "hv_test", Entitlements: entitlements.OnPlan(entitlements.PlanSupporter).Set, IssuedAt: now, ExpiresAt: now.Add(auth.LicenseTTL)})
 	licArgs, _ := json.Marshal(map[string]string{"token": lic})
 	revArgs, _ := json.Marshal(map[string]any{"session_id": "ses_lost_laptop", "until": now.Add(auth.MaxOfflineTTL)})
 	for _, c := range []protocol.Command{{Name: "keys.set", Args: keys}, {Name: "license.set", Args: licArgs}, {Name: "session.revoke", Args: revArgs}} {

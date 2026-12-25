@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -180,9 +181,13 @@ func (a *api) updateReports(ctx context.Context) (UpdateReports, error) {
 
 // reported reads what hive-updater reported (newest first): the version
 // waiting and the one that needs a package, each newer than what runs and
-// not rolled back since, and the last update or rollback.
+// not rolled back since, and the last update or rollback. running is how
+// the hive names itself, "0.1.6 (abc1234, 2026-11-08T10:00:00Z)": the
+// version is its first word. A name that is not a release version (a local
+// or snapshot build) compares as the oldest, so it is shown every offer.
 func reported(running string, recent []store.Action) UpdateReports {
-	cur, _ := update.ParseVersion(running)
+	release, _, _ := strings.Cut(running, " ")
+	cur, _ := update.ParseVersion(release)
 	var out UpdateReports
 	rolledBack := map[string]bool{}
 	for _, a := range recent {

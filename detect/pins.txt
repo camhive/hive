@@ -1,0 +1,17 @@
+# Inputs of the detector sidecar's build (ADR-0025, decision 7): sha256, file
+# name, URL. The one place for these pins; tools/fetch-detect.sh reads them,
+# and so does the bench (tools/sizing/detect/fetch.sh) for the model and pnnx.
+# A pin changes only in a reviewed pull request. How each was checked when it
+# was taken:
+#   ffmpeg         signed by the FFmpeg release key; the fetch checks it again
+#   ncnn, libjpeg  equal to the digest GitHub shows for the release asset
+#   nanodet, pnnx  no upstream checksum; first download, 2026-12-21
+1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 ffmpeg-9.1.tar.xz https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+8c0bf6017492434e11766c6cc841b30e4a6b31e896eaf813de0acd05757fd50e ffmpeg-9.1.tar.xz.asc https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz.asc
+397b3becedcd5a98769967ff1ff8501ddc89f8368b8f766e4701377d7dbaabe5 ffmpeg-devel.asc https://ffmpeg.org/ffmpeg-devel.asc
+699d9acc67489eee0993a551ca1ebc247bbf0f4e33babe1dec810e6a9a52b988 ncnn-20261020-full-source.zip https://github.com/Tencent/ncnn/releases/download/20261020/ncnn-20261020-full-source.zip
+6d47c2b56790451c118a7a5d6a905c7a0f0ca51ba7adeaf5321f576d95ed385a libjpeg-turbo-3.2.2.tar.gz https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.2/libjpeg-turbo-3.2.2.tar.gz
+4f12723cce3d48e47ca92cb925ba74d97a965c069208edca660bbb9f7ce2c610 nanodet-plus-m_320.onnx https://github.com/RangiLyu/nanodet/releases/download/v1.0.0-alpha-1/nanodet-plus-m_320.onnx
+b074cca89569a8f57266e4ee8f81a0c728433d5525d98608ff708fec91034312 nanodet.LICENSE https://raw.githubusercontent.com/RangiLyu/nanodet/v1.0.0-alpha-1/LICENSE
+6cfff631178e02e62542e72bf14e0045dfce62095bbc1f633176e9c0778ab8a6 pnnx-20261020-linux.zip https://github.com/pnnx/pnnx/releases/download/20261020/pnnx-20261020-linux.zip
+15621b585d80bb0c49c7c52ca9b95e04221034332f532448a3e8a4ec94e84502 pnnx-20261020-linux-aarch64.zip https://github.com/pnnx/pnnx/releases/download/20261020/pnnx-20261020-linux-aarch64.zip

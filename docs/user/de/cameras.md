@@ -25,6 +25,19 @@ abgelehnt". Kameras in einem anderen VLAN oder hinter einer WLAN-Isolierung
 findet die Suche nicht; nutzen Sie dann die manuelle Adresse oder das
 RTSP-Formular.
 
+Der Hive sendet die Anmeldung der Kamera nur an die Adresse, die Sie gewählt
+haben, auch wenn das Gerät für sich oder sein Video eine andere nennt:
+
+- "Die Kamera verweist den Hive an eine andere Adresse" heißt, dass sie mit
+  einer Umleitung geantwortet hat. Oft will sie auf HTTPS umleiten: Schalten Sie
+  das in den Einstellungen der Kamera aus. Prüfen Sie sonst die Adresse. Eine
+  Kamera, die das nur für ihr Video tut, wird hinzugefügt und bleibt offline,
+  [mit demselben Satz](#warum-eine-kamera-offline-ist).
+- Ein Gerät, das nur das Video einer Kamera an anderer Stelle weiterreicht,
+  zeigt deren Profile, aber die Kamera bleibt offline. Fügen Sie diese Kamera
+  stattdessen [über ihre RTSP-Adresse](#kamera-über-rtsp-adresse-hinzufügen)
+  hinzu.
+
 ## Kamera über RTSP-Adresse hinzufügen
 
 Nutzen Sie das für Kameras ohne ONVIF oder wenn die Suche sie nicht sieht.
@@ -64,8 +77,15 @@ beim Hinzufügen der Kamera; zum Bearbeiten braucht es v0.1.8.
 
 Jede Kamera hat einen **Hauptstream** (volle Qualität) und kann einen
 **Substream** haben (reduziert). Beide werden aufgezeichnet. Die App nutzt den
-Substream für mittlere und kleine Kacheln und für den Fernzugriff im Tarif
-Free; hat eine Kamera nur einen Stream, nutzt die App diesen.
+Substream für mittlere und kleine Kacheln; hat eine Kamera nur einen Stream,
+nutzt die App diesen.
+
+Wenn Sie ohnehin in den Einstellungen der Kamera sind: Stellen Sie das
+**I-Frame-Intervall des Substreams** (auch *Keyframe-Intervall* oder *GOP*) auf
+höchstens 2 Sekunden, also auf das Doppelte der Bildrate, wo es in Bildern
+gezählt wird, und schalten Sie *intelligente Codecs* wie H.264+ oder H.265+
+aus. Die Personenerkennung
+[braucht das](#personenerkennung-und-das-video-der-kamera).
 
 ## Einschalten, bearbeiten, entfernen
 
@@ -127,6 +147,70 @@ fehlgeschlagene Prüfungen hintereinander (etwa 10 Sekunden) markieren sie als
 offline. Änderungen werden als Ereignisse festgehalten, sichtbar als Marken auf
 der Zeitleiste des Archivs und unter *Aktivität*.
 
+### Warum eine Kamera offline ist
+
+Der Hive versucht es bei einer Kamera, die offline ist, immer wieder: Nach
+einem gescheiterten Versuch wartet er höchstens eine halbe Minute. Die geöffnete
+Kamera und die Liste sagen, warum der letzte Versuch gescheitert ist, wann er
+war und was zu tun ist; eine Kachel nennt nur den Grund. Personen, mit denen die
+Kamera geteilt ist, werden stattdessen an den Besitzer verwiesen.
+
+| Die App sagt | Was der Hive gesehen hat | Was zu tun ist |
+|---|---|---|
+| Die Kamera antwortet nicht unter ihrer Adresse | Keine Verbindung: keine Antwort in der Zeit, abgewiesen oder kein Weg dorthin | Prüfen Sie Strom und Netzwerk der Kamera und ihre Adresse. Bei einer Kamera in einem anderen Netz muss ein Router oder eine Firewall dazwischen den Hive zu ihr durchlassen: Dass Ihr Laptop sie erreicht, heißt nicht, dass der Hive es kann |
+| Die Kamera lehnt die Anmeldung ab | Die Kamera hat geantwortet, dass die Anmeldung falsch ist, fehlt oder den Stream nicht sehen darf | Geben Sie die Anmeldung unter *Kamera bearbeiten* neu ein. Manche Kameras sperren eine Anmeldung nach vielen falschen Versuchen für eine Weile |
+| Die Kamera verlangt ihr Passwort jetzt unverschlüsselt, was sie früher nicht getan hat | Die Kamera hat die Anmeldung früher verschlüsselt (Digest) angenommen und will sie jetzt nur noch als lesbaren Text (Basic). Der Hive sendet sie nicht | Prüfen Sie, ob das Gerät unter dieser Adresse noch Ihre Kamera ist. Wenn ja, [stellen Sie sie wieder auf Digest](#eine-kamera-die-ihre-anmeldung-nur-unverschlüsselt-annimmt) |
+| Die Kamera hat diesen Stream nicht | Die Kamera hat geantwortet, dass unter dem Pfad des Streams nichts ist | Prüfen Sie die Stream-URL in den Einstellungen der Kamera; hat sie sich geändert, fügen Sie die Kamera mit der neuen erneut hinzu |
+| Die Kamera verweist den Hive an eine andere Adresse | Die Kamera hat geantwortet, dass ihr Video unter einer anderen Adresse liegt. Der Hive geht nicht dorthin, damit die Anmeldung der Kamera nirgendwo anders hingeht; ein anderer Port oder Pfad der Kamera selbst ist in Ordnung | Kommt das Video von einem anderen Gerät, etwa einem Rekorder, fügen Sie die Kamera mit dessen Adresse hinzu. Prüfen Sie sonst den Stream in den Einstellungen der Kamera |
+| Der Hive erreicht die Kamera, bekommt aber kein Video | Die Kamera hat die Verbindung angenommen und dann nicht geantwortet oder innerhalb von 20 Sekunden kein Bild geschickt | Starten Sie die Kamera neu und prüfen Sie in ihren Einstellungen, ob der Stream eingeschaltet ist |
+| Der Hive kann das Video der Kamera gerade nicht annehmen | Die Video-Engine des Hives läuft nicht oder nimmt den Stream nicht an | Das liegt nicht an der Kamera. Bleibt es so, siehe [Aufnahme gestoppt](troubleshooting.md#aufnahme-gestoppt), und starten Sie den Hive neu |
+| Der Hive konnte den Grund nicht feststellen | Alles andere; der Hive rät nicht | Im Log des Hives steht, was die Kamera geantwortet hat |
+
+Eine Kamera in einem anderen Netz als der Hive sucht der Hive nicht, wenn sich
+ihre Adresse ändert (siehe oben); die App erinnert den Besitzer daran, solange
+die Kamera nicht antwortet oder der Grund nicht bekannt ist.
+
+Eine Kamera, die den Hive für ihr Video an ein anderes Gerät verweist, wurde von
+einem Hive vor v0.1.13 aufgenommen. Ab v0.1.13 endet die Aufnahme, und die App
+zeigt den Satz oben. Damit sie wieder aufgenommen wird, fügen Sie sie
+[über ihre RTSP-Adresse](#kamera-über-rtsp-adresse-hinzufügen) hinzu: mit der
+Adresse des Geräts, das das Video hat, und dessen Anmeldung. Die vorhandenen
+Aufnahmen bleiben beim alten Eintrag.
+
+Bei einer Kamera, die gerade erst weggefallen ist, kann einige Sekunden
+lang „konnte den Grund nicht feststellen“ stehen, bis zum nächsten Versuch. Die
+Sätze gelten dem Hauptstream. Sie brauchen einen Hive ab v0.1.13; bei einem
+älteren sagt die App nur *Kamera offline*.
+
+### Eine Kamera, die ihre Anmeldung nur unverschlüsselt annimmt
+
+Kameras nehmen ihre Anmeldung auf eine von zwei Arten an: mit **Digest**, wobei
+das Passwort selbst nie über das Netz geht, oder mit **Basic**, wobei jedes Gerät
+es lesen kann, das den Datenverkehr mitliest. Der Hive verwendet Digest, sobald
+die Kamera eine Form davon anbietet, die er kennt; sonst bleibt nur Basic.
+
+- **Die App sagt, dass die Kamera ihre Anmeldung nur unverschlüsselt annimmt.**
+  Die Kamera bietet Basic an und kein Digest, das der Hive kennt. Sie wird wie gewohnt aufgenommen; den Hinweis
+  sieht nur der Besitzer. Suchen Sie in den Einstellungen der Kamera nach
+  *RTSP-Authentifizierung* und wählen Sie *Digest*. Gibt es diese Einstellung
+  nicht, geben Sie der Kamera ein Passwort, das Sie nirgendwo anders verwenden.
+- **Die App sagt, dass die Kamera ihr Passwort jetzt unverschlüsselt verlangt.**
+  Die Kamera hat früher Digest verwendet, und der Hive merkt sich das, auch über
+  einen Neustart hinweg. Vielleicht hat jemand die Einstellung geändert, oder die
+  Kamera wurde zurückgesetzt, oder ein anderes Gerät antwortet unter ihrer
+  Adresse und will das Passwort haben. Deshalb sendet der Hive nichts und nimmt
+  nicht auf. Prüfen Sie zuerst das Gerät; stellen Sie es dann auf Digest, und der
+  Hive verbindet sich von selbst.
+
+Kann Ihre Kamera kein Digest oder kein Digest mehr, hilft nur, ihre Anmeldung
+unter *Kamera bearbeiten* neu einzugeben. Der Hive vergisst dann, dass die Kamera
+je Digest verwendet hat, und sendet das Passwort unverschlüsselt. Dasselbe geschieht, wenn Sie eine neue
+Adresse eintragen. Tun Sie das also nur, wenn Sie sicher sind, dass das Gerät
+Ihre Kamera ist.
+
+Beides braucht einen Hive ab v0.1.13. Wie eine Kamera ihre Anmeldung annimmt,
+lernt der Hive bei der ersten Verbindung nach diesem Update.
+
 ## Kamerazustand
 
 Der Hive beobachtet auch, wie es jeder Kamera geht, damit Sie von einem
@@ -137,7 +221,9 @@ Zeichen in der Liste und auf ihrer Kachel. Das sieht jeder, der die Kamera
 ansehen darf, auch Personen, mit denen sie geteilt ist. Der Besitzer erhält
 eine Benachrichtigung, wenn eine Kamera Aufmerksamkeit braucht (Einstellung
 *Offline* unter *Benachrichtigungen*, höchstens eine pro Tag und Kamera), und
-keine, wenn es vorbei ist: Das Zeichen verschwindet.
+keine, wenn es vorbei ist: Das Zeichen verschwindet. Bei einer Kamera, die
+offline ist, sagt die Zeile, seit wann, frühestens seit dem letzten Start des
+Hives.
 
 | Grund | Wann der Hive ihn meldet | Was zu tun ist |
 |---|---|---|
@@ -158,6 +244,56 @@ Ein Nachtbild verschwindet am Tag; die anderen Gründe verschwinden erst
 deutlich jenseits ihrer Schwelle (Bitrate über 80 %, höchstens 5 Sekunden
 fehlend, höchstens eine Neuverbindung in der Stunde), damit sie nicht kommen
 und gehen. Neuverbindungen zählt der Hive seit seinem letzten Start.
+
+## Personenerkennung und das Video der Kamera
+
+Was die Personenerkennung tut, braucht und übersieht, steht auf
+[ihrer eigenen Seite](person-detection.md); hier geht es um die Kamera.
+
+Ein Hive, der Personen erkennt, sieht sich die vollständigen Bilder im Video
+einer Kamera an, die *I-Frames* oder *Keyframes*, und zwar im Substream, wenn
+es einen gibt. Er braucht mindestens alle 4 Sekunden eines. Viele Kameras
+senden sie alle 1 bis 4 Sekunden, dann ist nichts zu tun. Mit einem
+*intelligenten Codec* oder einem langen Intervall kommen sie zu selten, und
+manche Kameras senden keine.
+
+Bei einer solchen Kamera verwendet der Hive stattdessen die **Einzelbilder**
+der Kamera (*Snapshots*): Er fragt sie alle paar Sekunden nach einem Bild, und
+nur, solange sich etwas bewegt. Das Bild bleibt auf dem Hive, wie das Video.
+Das geht, wenn
+
+- die Kamera [über ONVIF](#kamera-über-onvif-hinzufügen-empfohlen) hinzugefügt
+  wurde; von einer mit RTSP-Adresse hinzugefügten bekommt der Hive keine
+  Einzelbilder;
+- die Kamera Einzelbilder anbietet, unter ihrer eigenen Adresse und auf ihrem
+  üblichen Web-Port;
+- ihre Anmeldung auf dem Hive sie sehen darf;
+- das Einzelbild ein JPEG von höchstens 3840×2160 und 4 MB ist und innerhalb
+  von 5 Sekunden ankommt.
+
+Die Seite der Kamera sagt, wenn Einzelbilder verwendet werden. Taugen weder
+das Video noch die Einzelbilder, sagt sie, dass die Personenerkennung für
+diese Kamera aus ist, warum, und was einzustellen ist. Aufnahme und
+Bewegungsereignisse sind davon nicht betroffen.
+
+**Was in jedem Fall hilft**, ist das Video selbst: Stellen Sie in den
+Einstellungen der Kamera das I-Frame-Intervall des Substreams auf höchstens 2
+Sekunden und schalten Sie intelligente Codecs aus. Vollständige Bilder im
+Video sind auch besser als Einzelbilder: Der Hive hat noch eines von dem
+Moment, in dem die Bewegung begann, und sieht so auch jemanden, der nur
+vorbeigeht. Nach der Änderung braucht der Hive etwa eine Minute, bis er sie
+bemerkt.
+
+Lehnt die Kamera die Anmeldung des Hives für Einzelbilder ab oder hat sie
+keine, fragt der Hive nach einer Stunde wieder, damit die Kamera das Konto
+nicht sperrt. Nachdem Sie die Anmeldung unter *Kamera bearbeiten* geändert
+haben, fragt er sofort.
+
+Eine Kamera, die ihre Anmeldung für das Video verschlüsselt annimmt, für
+Einzelbilder aber nur
+[unverschlüsselt](#eine-kamera-die-ihre-anmeldung-nur-unverschlüsselt-annimmt),
+bekommt dafür keine Anmeldung. Stellen Sie in ihren Einstellungen die HTTP- oder
+Web-Authentifizierung auf *Digest*.
 
 ## PTZ
 

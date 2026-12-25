@@ -11,8 +11,8 @@ import (
 
 func TestLicenseRoundTripStatesAndOfflineTokens(t *testing.T) {
 	iss, ver := newPair(t)
-	pro := entitlements.OnPlan(entitlements.PlanPro).Set
-	lic := auth.License{HiveID: "hv_1", Entitlements: pro, IssuedAt: t0, ExpiresAt: t0.Add(auth.LicenseTTL)}
+	supporter := entitlements.OnPlan(entitlements.PlanSupporter).Set
+	lic := auth.License{HiveID: "hv_1", Entitlements: supporter, IssuedAt: t0, ExpiresAt: t0.Add(auth.LicenseTTL)}
 	tok, err := iss.IssueLicense(lic)
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +26,7 @@ func TestLicenseRoundTripStatesAndOfflineTokens(t *testing.T) {
 		at   time.Time
 		want auth.LicenseState
 		ptz  bool
-		full bool
+		api  bool // on Supporter only
 	}{
 		{t0.Add(time.Hour), auth.LicenseValid, true, true},
 		{t0.Add(auth.LicenseTTL + 24*time.Hour), auth.LicenseGraceOn, true, true},
@@ -36,7 +36,7 @@ func TestLicenseRoundTripStatesAndOfflineTokens(t *testing.T) {
 			t.Fatalf("state at %v = %s want %s", c.at, s, c.want)
 		}
 		eff := got.Effective(c.at)
-		if eff.Bool(entitlements.PTZEnabled) != c.ptz || eff.AtLeast(entitlements.AnalyticsLevel, "full") != c.full {
+		if eff.Bool(entitlements.PTZEnabled) != c.ptz || eff.Bool(entitlements.ExportAPI) != c.api {
 			t.Fatalf("effective at %v = %v", c.at, eff)
 		}
 		if got.Usable(c.at) != (c.want != auth.LicenseExpired) {
@@ -66,7 +66,7 @@ func TestLicenseRoundTripStatesAndOfflineTokens(t *testing.T) {
 	if _, err := ver.VerifyLicense(forged); !errors.Is(err, auth.ErrInvalidLicense) {
 		t.Fatalf("forged: %v", err)
 	}
-	foreign, _ := iss.IssueLicense(auth.License{HiveID: "hv_2", Entitlements: pro, IssuedAt: t0, ExpiresAt: t0.Add(time.Hour)})
+	foreign, _ := iss.IssueLicense(auth.License{HiveID: "hv_2", Entitlements: supporter, IssuedAt: t0, ExpiresAt: t0.Add(time.Hour)})
 	if _, err := ver.VerifyLicense(foreign); !errors.Is(err, auth.ErrInvalidLicense) {
 		t.Fatalf("foreign hive: %v", err)
 	}

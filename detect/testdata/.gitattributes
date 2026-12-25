@@ -1,0 +1,2 @@
+# Also for tools/english-only.sh, which reads what git calls text.
+*.ppm binary

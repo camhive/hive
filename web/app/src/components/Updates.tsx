@@ -32,10 +32,10 @@ export function UpdatesSettings({ hive, state }: { hive: Hive; state: Fact[] }) 
 
 function UpdatesPanel({ hive }: { hive: Hive }) {
   const { t } = useTranslation();
-  const { grant, access } = useGrant(hive);
+  const { grant, accessError } = useGrant(hive);
   const client = useHiveClient(hive, grant);
   const status = useUpdateStatus(hive, client);
-  if (access.error) return <p role="alert" className="error text-sm">{errorMessage(t, access.error)}</p>;
+  if (accessError) return <p role="alert" className="error text-sm">{errorMessage(t, accessError)}</p>;
   if (!client || !status.data) return <p className="muted text-sm">…</p>;
   return <UpdatesForm hive={hive} status={status.data} save={async (body) => unwrapHive(await client.PUT("/v0/hive/updates", { body }))}
     install={async () => { unwrapHive(await client.POST("/v0/hive/updates/install")); }} />;

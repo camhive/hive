@@ -13,6 +13,7 @@ const RULES: [string, ActionGroup][] = [
   ["export.", "recordings"],
   ["camera.", "cameras"],
   ["motion.", "cameras"], // auto-calm (#157)
+  ["engine.", "recordings"], // a leftover video engine ended (#233)
   ["recording.", "recordings"], // the hive stopped and resumed recording (#172)
   ["update.", "updates"],
   ["local_login.", "access"],

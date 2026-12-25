@@ -196,14 +196,14 @@ func (s *osService) Switch(dir string) error {
 	if dir != "" {
 		want = mountsConf("", dir, "", hasKey(dir), s.otherFS) // the archive moves into dir
 	}
-	if _, err := writeMounts(mounts, want); err != nil {
+	if _, err := writeDropIn(mounts, want); err != nil {
 		return err
 	}
 	err = s.apply([]byte(dropInFor(dir)), dir != "")
 	if err == nil {
 		return nil
 	}
-	if _, rerr := writeMounts(mounts, string(mountsBefore)); rerr != nil {
+	if _, rerr := writeDropIn(mounts, string(mountsBefore)); rerr != nil {
 		return fmt.Errorf("%w; putting the old disk lines back failed too: %w", err, rerr)
 	}
 	if rerr := s.apply(before, had); rerr != nil {

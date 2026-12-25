@@ -14,7 +14,12 @@ import (
 	"github.com/camhive/hive/internal/hiveconfig"
 	"github.com/camhive/hive/internal/store"
 	"github.com/camhive/hive/internal/update/journal"
+	"github.com/camhive/hive/internal/version"
 )
+
+// runningAs is how a released hive names itself: the version, then the
+// commit and the build time.
+var runningAs = version.Info{Version: "0.1.6", Commit: "abc1234", Date: "2026-11-08T10:00:00Z"}.String()
 
 // updatesFixture serves the API with an updater directory and a hive.yaml.
 // updatesFixture serves the API as a hive that hive-updater launched with
@@ -30,7 +35,7 @@ func updatesFixture(t *testing.T, launched string) (*apiFixture, hiveconfig.Path
 		t.Fatal(err)
 	}
 	f := newAPIWith(t, func(d *hiveapp.Deps) {
-		d.Version = "0.1.6"
+		d.Version = runningAs
 		d.Updates = &hiveapp.UpdateControl{Paths: paths, Dir: dir, Launched: launched}
 	})
 	return f, paths, dir
@@ -60,7 +65,7 @@ func TestOwnerChangesUpdateSettings(t *testing.T) {
 
 	res := f.do(t, "GET", "/v0/hive/updates", owner, nil)
 	if res.Status != 200 || res.Body["updates"] != "automatic" || res.Body["update_window"] != "02:00-05:00" || res.Body["update_channel"] != "stable" ||
-		res.Body["running"] != "0.1.6" || res.Body["supported"] != true {
+		res.Body["running"] != runningAs || res.Body["supported"] != true {
 		t.Fatalf("GET = %d %v", res.Status, res.Body)
 	}
 

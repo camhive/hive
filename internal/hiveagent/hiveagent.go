@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/camhive/hive/internal/auth"
+	"github.com/camhive/hive/internal/capability"
 	"github.com/camhive/hive/internal/domain/camera"
 	"github.com/camhive/hive/internal/health"
 	"github.com/camhive/hive/internal/protocol"
@@ -56,6 +57,9 @@ type Deps struct {
 	// AtHome says whether someone is at home (#157, archivekey.Autolock):
 	// motion starts are then sent quiet. Nil: never.
 	AtHome func() bool
+	// Capabilities is what the hive can do now (ADR-0022), as GET /v0/hive
+	// says it; nil: what every hive of this build can do.
+	Capabilities func() []string
 }
 
 // Agent routes commands and produces events.
@@ -94,6 +98,9 @@ func New(d Deps) *Agent {
 	}
 	if d.Protocol == 0 {
 		d.Protocol = protocol.Version
+	}
+	if d.Capabilities == nil {
+		d.Capabilities = func() []string { return capability.Names(nil) }
 	}
 	return &Agent{d: d, log: d.Logger, started: d.Now(), binHash: ExecutableHash(), notify: make(chan struct{}, 1), alarms: newAlarmLane()}
 }

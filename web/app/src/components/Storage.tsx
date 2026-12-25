@@ -32,10 +32,10 @@ export function StorageSettings({ hive, owner, state }: { hive: Hive; owner: boo
 
 function StoragePanel({ hive, owner }: { hive: Hive; owner: boolean }) {
   const { t } = useTranslation();
-  const { grant, access } = useGrant(hive);
+  const { grant, accessError } = useGrant(hive);
   const client = useHiveClient(hive, grant);
   const overview = useStorage(hive, client);
-  if (access.error) return <p role="alert" className="error text-sm">{errorMessage(t, access.error)}</p>;
+  if (accessError) return <p role="alert" className="error text-sm">{errorMessage(t, accessError)}</p>;
   if (overview.error) return <p role="alert" className="error text-sm">{errorMessage(t, overview.error)}</p>;
   if (!client || !overview.data) return <p className="muted text-sm">…</p>;
   const o = overview.data;

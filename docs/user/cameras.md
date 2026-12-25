@@ -22,6 +22,18 @@ Cameras whose login is wrong answer "The camera refused the login". Cameras
 on another VLAN or behind a Wi-Fi isolation are not found by discovery; use the
 manual address or the RTSP form.
 
+The hive sends the camera's login only to the address you chose, also when the
+device names another one for itself or for its video:
+
+- "The camera refers the hive to another address" means that it answered with a
+  redirect. Often it wants to switch to HTTPS: turn that redirect off in the
+  camera's own settings. Otherwise check the address. A camera that does so
+  only for its video is added and stays offline
+  [with the same sentence](#why-a-camera-is-offline).
+- A box that only passes on the video of a camera elsewhere shows its profiles,
+  but the camera stays offline. Add that camera
+  [by its RTSP address](#adding-a-camera-by-rtsp-address) instead.
+
 ## Adding a camera by RTSP address
 
 Use this for cameras without ONVIF, or when discovery cannot see them.
@@ -59,9 +71,14 @@ editing it needs v0.1.8.
 ## Main and sub streams
 
 Every camera has a **main** stream (full quality) and may have a **sub** stream
-(reduced). Both are recorded. The app uses sub for medium and small tiles and
-for remote viewing on the Free plan; it falls back to the other
-stream when a camera has only one.
+(reduced). Both are recorded. The app uses sub for medium and small tiles; it
+falls back to the other stream when a camera has only one.
+
+While you are in the camera's own settings, set the **sub stream's I-frame
+interval** (also *keyframe interval* or *GOP*) to 2 seconds or less, that is
+twice the frame rate where it is counted in frames, and switch off *smart
+codecs* such as H.264+ or H.265+. Person detection
+[needs it](#person-detection-and-the-cameras-video).
 
 ## Enable, edit, remove
 
@@ -118,6 +135,66 @@ camera is online when its main stream delivers data; two consecutive failed
 checks (about 10 seconds) mark it offline. Changes are recorded as events,
 visible as marks on the archive timeline and in *Activity*.
 
+### Why a camera is offline
+
+The hive tries an offline camera again and again: after a failed attempt it
+waits half a minute at most. The opened camera and the list say why the last
+attempt failed, when it was, and what to do; a tile says the reason only.
+People the camera is shared with are asked to turn to the owner instead.
+
+| The app says | What the hive saw | What to do |
+|---|---|---|
+| The camera does not answer at its address | No connection: no answer in time, refused, or no way there | Check the camera's power and network, and its address. For a camera in another network, a router or firewall between the networks must let the hive reach it: your laptop reaching it does not mean that the hive can |
+| The camera refuses the login | The camera answered that the login is wrong, missing or may not see the stream | Enter the login again in *Edit camera*. Some cameras lock a login for a while after many wrong attempts |
+| The camera now asks for its password unencrypted, which it did not do before | The camera took the login encrypted (Digest) before and now wants it only as readable text (Basic). The hive does not send it | Check that the device at this address is still your camera. If it is, [set it back to Digest](#a-camera-that-takes-its-login-only-unencrypted) in its settings |
+| The camera does not have this stream | The camera answered that nothing is at the stream's path | Check the stream URL in the camera's settings; if it has changed, add the camera again with the new one |
+| The camera refers the hive to another address | The camera answered that its video is at another address. The hive does not go there, so that the camera's login goes nowhere else; another port or path of the camera itself is fine | If the video comes from another device, such as a recorder, add the camera with that device's address. Otherwise check the stream in the camera's settings |
+| The hive reaches the camera but gets no video | The camera took the connection and then gave no answer, or no picture within 20 seconds | Restart the camera, and check in its settings that the stream is switched on |
+| The hive cannot take the camera's video at the moment | The hive's own video engine is not running or does not take the stream | This is not the camera. If it stays, see [Recording stopped](troubleshooting.md#recording-stopped) and restart the hive |
+| The hive could not tell why | Anything else; the hive does not guess | The hive's log has what the camera answered |
+
+A camera in another network than the hive is not searched for when its
+address changes (see above); the app reminds the owner of it while the camera
+does not answer or the reason is not known.
+
+A camera that refers the hive to another device for its video recorded with
+hives before v0.1.13. With v0.1.13 it stops recording, and the app shows the
+sentence above. To record it again, add it
+[by its RTSP address](#adding-a-camera-by-rtsp-address) with the address of the
+device that has the video, and that device's login. The recordings you have stay
+with the old entry.
+
+A camera that was just lost can show "could not tell why" for a few seconds, until the
+next attempt. The sentences are about the main stream. They need hive v0.1.13;
+with an older hive the app says *Camera offline* only.
+
+### A camera that takes its login only unencrypted
+
+Cameras take their login in one of two ways: **Digest**, where the password
+itself never goes over the network, or **Basic**, where every device that can
+read the traffic can read it. The hive uses Digest whenever the camera offers a
+form of it that the hive knows; with any other, only Basic is left.
+
+- **The app says that the camera takes its login only unencrypted.** The camera
+  offers Basic, and no Digest that the hive knows. It is recorded as usual; only the owner sees the note.
+  Look in the camera's own settings for *RTSP authentication* and choose
+  *Digest*. If there is no such setting, give the camera a password that you
+  use nowhere else.
+- **The app says that the camera now asks for its password unencrypted.** The
+  camera took Digest before, and the hive remembers that, also after a restart.
+  Somebody may have changed the setting, or the camera was reset, or another
+  device answers at its address and is after the password. So the hive sends
+  nothing and does not record. Check the device first; then switch it to
+  Digest, and the hive connects by itself.
+
+If your camera cannot do Digest, or can no longer, the way out is to enter its
+login again in *Edit camera*. The hive then forgets that the camera ever took
+Digest, and sends the password unencrypted. It does the same after you enter a new address. So do that only
+when you are sure that the device is your camera.
+
+Both need hive v0.1.13. The hive learns how a camera takes its login the first
+time it connects after that update.
+
 ## Camera health
 
 The hive also watches how each camera is doing, so you hear about a failing
@@ -127,7 +204,8 @@ and the camera gets a small badge in the list and on its tile. Everyone who
 may view the camera sees them, sharing recipients included. The owner gets
 one notification when a camera starts to need attention (setting *Offline*
 under *Notifications*, at most one a day per camera) and none when it is
-over: the badge goes away.
+over: the badge goes away. For an offline camera the line says since when
+it is offline, counted from the hive's last start at the earliest.
 
 | Reason | When the hive says it | What to do |
 |---|---|---|
@@ -147,6 +225,49 @@ which has its own notice. A night picture clears by day; the other reasons
 clear only well past their threshold (bitrate above 80 %, at most 5 seconds
 missing, at most one reconnect in the hour), so they do not come and go.
 Reconnects are counted since the hive last started.
+
+## Person detection and the camera's video
+
+What person detection does, needs and misses is on
+[its own page](person-detection.md); this is about the camera.
+
+A hive that detects persons looks at the complete pictures in a camera's
+video, the *I-frames* or *keyframes*, of the sub stream when there is one. It
+needs one every 4 seconds or more often. Many cameras send them every 1 to 4
+seconds, and there is nothing to do. With a *smart codec* or a long interval
+they come too seldom, and some cameras send none.
+
+For such a camera the hive uses the camera's **snapshots** instead: single
+pictures it asks the camera for, one every few seconds and only while
+something moves. The picture stays on the hive, like the video. That works
+when
+
+- the camera was added [over ONVIF](#adding-a-camera-over-onvif-recommended);
+  one added by its RTSP address has no snapshots for the hive;
+- the camera offers snapshots, at its own address and on its usual web port;
+- its login on the hive may see them;
+- the snapshot is a JPEG of at most 3840×2160 and 4 MB, and arrives within 5
+  seconds.
+
+The camera's page says when snapshots are used. When neither the video nor
+the snapshots serve, it says that person detection is off for this camera,
+why, and what to set. Recording and motion events are not affected.
+
+**What helps in every case** is the video itself: in the camera's own settings
+set the sub stream's I-frame interval to 2 seconds or less and switch smart
+codecs off. Complete pictures in the video are also better than snapshots:
+the hive still has one from the moment the motion began, so it sees somebody
+who only walks by. After the change it takes the hive about a minute to see
+it.
+
+When the camera refuses the hive's login for snapshots, or has none, the hive
+asks again after an hour, so that the camera does not lock the account. After
+you changed the camera's login in *Edit camera* it asks at once.
+
+A camera that takes its login encrypted for the video but only
+[unencrypted](#a-camera-that-takes-its-login-only-unencrypted) for snapshots
+gets no login for them. Set HTTP or web authentication to *Digest* in its
+settings.
 
 ## PTZ
 

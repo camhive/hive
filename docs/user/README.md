@@ -9,7 +9,7 @@ IP cameras to its own disk and never uploads video anywhere. The Camhive
 them with. The **web app** at `app.camhive.app` talks to your hive directly
 when you are at home and through our relay when you are not.
 
-Three things are always free and never depend on a subscription: recording,
+Three things are always free and never depend on our cloud: recording,
 watching on your own network, and exporting clips locally.
 
 ## Fifteen minutes to the first picture
@@ -27,7 +27,9 @@ watching on your own network, and exporting clips locally.
    found automatically over ONVIF; otherwise paste an RTSP address. See
    [Cameras](cameras.md).
 5. **Watch.** Open the hive: every camera plays live; click one to open it
-   with its recordings on a timeline you can click.
+   with its recordings on a timeline you can click. A hive on Linux also marks
+   motion in which it detects a person: see
+   [Person detection](person-detection.md) for what that promises and what not.
 
 ## Where things are
 

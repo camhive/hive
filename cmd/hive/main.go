@@ -25,6 +25,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -89,7 +90,7 @@ func run(args []string, stdout, stderr *os.File) int {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		afterInstall(cmd, paths, stderr)
+		afterControl(cmd, paths, stderr)
 		fmt.Fprintf(stdout, "%s: %s ok\n", serviceName, cmd)
 		return 0
 	default:
@@ -98,14 +99,34 @@ func run(args []string, stdout, stderr *os.File) int {
 	}
 }
 
-// afterInstall tells an installed systemd service to wait for its disks
-// (#172): the hive's own drop-in.
-func afterInstall(cmd string, paths hiveconfig.Paths, stderr io.Writer) {
-	if cmd != "install" || !systemdHere() {
-		return
+// afterControl does what belongs to installing and removing the service
+// besides the service. Nothing of it is needed to record.
+func afterControl(cmd string, paths hiveconfig.Paths, stderr io.Writer) {
+	switch cmd {
+	case "install":
+		if err := makeDetectorUser(); err != nil {
+			fmt.Fprintln(stderr, "no person detection:", err)
+		}
+		if systemdHere() {
+			installDropIns(paths, stderr)
+		}
+	case "uninstall":
+		// The user camhive-detect stays: its uid would go to the next user made.
+		if err := removeDetectorCopies(); err != nil {
+			fmt.Fprintln(stderr, "the object detector's files stay:", err)
+		}
 	}
+}
+
+// installDropIns tells an installed systemd service to wait for its disks
+// (#172) and to leave its control group to the hive (#204): the hive's own
+// drop-ins.
+func installDropIns(paths hiveconfig.Paths, stderr io.Writer) {
 	if err := installMounts(systemdUnit, runSystemctl, paths); err != nil {
 		fmt.Fprintln(stderr, "the service could not be told to wait for its disks:", err)
+	}
+	if err := installDelegate(systemdUnit, packagedDelegate, runSystemctl); err != nil {
+		fmt.Fprintln(stderr, "the service's control group could not be left to the hive:", err)
 	}
 }
 
@@ -245,7 +266,9 @@ func (p *program) start(ctx context.Context) error {
 }
 
 // serve runs ingest and the API until ctx is cancelled (or, in the
-// foreground, until Ctrl-C / SIGTERM), then releases the parts.
+// foreground, until Ctrl-C / SIGTERM), or until the API fails. It returns once
+// the video engine and the object detector have ended (#233), then releases
+// the parts.
 func (p *program) serve(ctx context.Context, app *hiveapp.App, parts *runtimeParts, log *slog.Logger) {
 	defer close(p.done)
 	defer parts.close()
@@ -254,12 +277,11 @@ func (p *program) serve(ctx context.Context, app *hiveapp.App, parts *runtimePar
 		defer stop()
 		ctx = sigCtx
 	}
+	ctx, cancel := context.WithCancel(ctx) // an API that fails ends the rest too
+	var engine sync.WaitGroup
+	defer func() { cancel(); engine.Wait() }()
 	if parts.ingest != nil {
-		go func() {
-			if err := parts.ingest.Run(ctx); err != nil {
-				log.Error("ingest stopped", "err", err)
-			}
-		}()
+		engine.Go(func() { parts.ingest.Run(ctx) })
 		go parts.index.Run(ctx, parts.archive, recordcheck.IndexInterval)
 		go sealLoop(ctx, parts.vault, parts.index, parts.archive, parts.exports, parts.failedWrite, log.With("component", "archivekey"))
 		go parts.disk.Run(ctx) // #155: at start and every 30 minutes
@@ -267,10 +289,7 @@ func (p *program) serve(ctx context.Context, app *hiveapp.App, parts *runtimePar
 		go parts.health.Run(ctx)
 		go parts.care.Run(ctx, careEvery)
 		go parts.locator.Run(ctx, time.Minute)
-		motionCtx, stopMotion := context.WithCancel(ctx)
-		motionDone := make(chan struct{})
-		go func() { parts.motion.Run(motionCtx); close(motionDone) }()
-		defer func() { stopMotion(); <-motionDone }() // it ends open episodes before the store closes
+		defer parts.runMotion(ctx)()
 		go parts.cameras.Run(ctx)
 	}
 	go parts.recording.Run(ctx)                            // #172: once a minute, with or without the video engine
@@ -279,6 +298,26 @@ func (p *program) serve(ctx context.Context, app *hiveapp.App, parts *runtimePar
 	if err := app.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error("hive exited", "err", err)
 	}
+}
+
+// runMotion runs the motion hub and object detection until the function it
+// returns is called: the hub ends its open episodes, then their Object events
+// are written, all before the store closes.
+func (p *runtimeParts) runMotion(ctx context.Context) (stop func()) {
+	motionCtx, stopMotion := context.WithCancel(ctx)
+	p.stopping = func() bool { return motionCtx.Err() != nil }
+	motionDone := make(chan struct{})
+	go func() { p.motion.Run(motionCtx); close(motionDone) }()
+	if p.objects == nil {
+		return func() { stopMotion(); <-motionDone }
+	}
+	objectsCtx, stopObjects := context.WithCancel(context.WithoutCancel(ctx)) // it outlives the hub
+	objectsDone := make(chan struct{})
+	go func() { p.objects.Run(objectsCtx); close(objectsDone) }()
+	if p.sources != nil {
+		go p.sources.Run(motionCtx) // the cameras' snapshots; nothing it does is worth waiting for
+	}
+	return func() { stopMotion(); <-motionDone; stopObjects(); <-objectsDone }
 }
 
 func (p *program) Stop(_ service.Service) error {

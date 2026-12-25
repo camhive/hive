@@ -87,13 +87,9 @@ zu verlängern.
 
 ## Limits
 
-| | Free | Plus | Pro |
-|---|---|---|---|
-| Mitglieder (neben Ihnen) | 2 | 4 | 14 |
-| Kamerafreigaben (Empfänger) | 2 | 5 | 15 |
-| Rollen | Betrachter, Bediener | Betrachter, Bediener | Betrachter, Bediener |
+Mit Free können Sie Kameras mit 5 Personen teilen, als Supporter mit 15. Eine
+Einladung zählt, sobald sie angenommen ist. Beide Tarife haben beide Rollen.
 
-Ist ein Limit erreicht, erscheint ein Kasten mit der Zahl und einem Link zu
-*Tarif*. Ein Wechsel in einen kleineren Tarif deaktiviert überzählige
-Mitglieder, statt etwas zu löschen; ein Upgrade stellt sie ohne neue
-Einladungen wieder her.
+Ist das Limit erreicht, erscheint ein Kasten mit der Zahl und einem Link zu
+*Tarif*. Endet die Zeit als Supporter, behalten alle ihren Zugriff; Sie können
+nur keine weiteren Personen einladen, bis Sie unter dem Limit sind.

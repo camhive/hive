@@ -15,6 +15,8 @@ import (
 
 	"github.com/camhive/hive/internal/archivekey"
 	"github.com/camhive/hive/internal/auth"
+	"github.com/camhive/hive/internal/capability"
+	"github.com/camhive/hive/internal/detect/source"
 	"github.com/camhive/hive/internal/domain/camera"
 	"github.com/camhive/hive/internal/entitlements"
 	"github.com/camhive/hive/internal/export"
@@ -78,11 +80,20 @@ type Deps struct {
 	// Care is camera care (#163); nil: GET /v0/cameras/{id}/care answers
 	// 503 not_ready and the health views carry no care summary.
 	Care CareSource
+	// Detection is what the object detector looks at for a camera; nil, itself
+	// or its answer: not known, or no detector.
+	Detection func(camera string) *source.View
 	// Motion says which cameras the hive calmed (#157, motion.Hub); nil:
 	// none.
 	Motion CalmReader
 	// Recording is the recording watchdog's verdict (#172); nil: recording.
 	Recording func() recording.State
+	// Capabilities is what the hive can do now (ADR-0022), as the heartbeat
+	// says it; nil: what every hive of this build can do.
+	Capabilities func() []string
+	// Thumbnails reads an Object event's picture (archive.Reader.Thumbnail);
+	// nil answers 503 not_ready.
+	Thumbnails func(camera, stream string, at time.Time, event int64) ([]byte, error)
 }
 
 // CalmReader tells since when the hive calmed a camera's motion detection
@@ -110,6 +121,9 @@ func NewAPI(d Deps) http.Handler {
 	}
 	if d.Location == nil {
 		d.Location = time.UTC
+	}
+	if d.Capabilities == nil {
+		d.Capabilities = func() []string { return capability.Names(nil) }
 	}
 	api := &api{d: d, logins: newLoginLimiter(time.Now)}
 	mux := http.NewServeMux()
@@ -141,6 +155,7 @@ func NewAPI(d Deps) http.Handler {
 	mux.Handle("GET /v0/exports/{id}/file", api.auth(api.exportFile))
 	mux.Handle("GET /v0/cameras/{id}/health", api.auth(api.cameraHealth))
 	mux.Handle("GET /v0/cameras/{id}/events", api.auth(api.cameraEvents))
+	mux.Handle("GET /v0/cameras/{id}/events/{event}/thumbnail", api.auth(api.thumbnail))
 	mux.Handle("GET /v0/health/cameras", api.auth(api.healthOverview))
 	mux.Handle("GET /v0/actions", api.auth(api.listActions))
 	mux.Handle("POST /v0/cameras/{id}/live/offer", api.auth(api.liveOffer))

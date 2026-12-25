@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,21 +22,43 @@ type fakeEngine struct {
 	sources  map[string]video.Source
 	exited   chan struct{}
 	failNext bool
+	noStart  error // of the next Start
+	hangs    bool  // Start waits for the end of its context
+	stopped  bool  // after the last Start
 }
 
 func newFakeEngine() *fakeEngine {
 	return &fakeEngine{sources: map[string]video.Source{}, exited: make(chan struct{})}
 }
 
-func (f *fakeEngine) Start(context.Context) error {
+func (f *fakeEngine) Start(ctx context.Context) error {
+	if f.hangs {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.noStart; err != nil {
+		f.noStart = nil
+		return err
+	}
 	f.started++
+	f.stopped = false
 	f.sources = map[string]video.Source{} // a fresh process knows nothing
 	f.exited = make(chan struct{})
 	return nil
 }
-func (f *fakeEngine) Stop() error { return nil }
+func (f *fakeEngine) Stop() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopped = true
+	return nil
+}
+func (f *fakeEngine) isStopped() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stopped
+}
 func (f *fakeEngine) AddSource(_ context.Context, s video.Source) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -234,8 +257,8 @@ func TestRunRestartsEngineAfterCrashAndReaddsSources(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- ing.Run(ctx) }()
+	done := make(chan struct{})
+	go func() { ing.Run(ctx); close(done) }()
 
 	waitUntil(t, func() bool { return len(eng.keys()) == 2 }, "initial sources")
 	if eng.startCount() != 1 {
@@ -248,9 +271,51 @@ func TestRunRestartsEngineAfterCrashAndReaddsSources(t *testing.T) {
 	}
 
 	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("Run returned %v", err)
+	<-done
+}
+
+// #233: an engine that does not start, its ports taken say, is started again
+// until it does, and Down says why there is none meanwhile.
+func TestRunStartsAnEngineThatDidNotStartAgain(t *testing.T) {
+	eng := newFakeEngine()
+	eng.noStart = errors.New("port 9997/tcp is not free")
+	st := &memStore{}
+	st.set(cam(t, "a", true, false))
+	ing := ingest.New(st, eng, ingest.Options{Interval: time.Hour, RestartBackoff: 200 * time.Millisecond})
+	if err := ing.Down(); err != nil {
+		t.Errorf("before Run: %v", err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { ing.Run(ctx); close(done) }()
+	waitUntil(t, func() bool { return ing.Down() != nil && strings.Contains(ing.Down().Error(), "9997") }, "the reason")
+	waitUntil(t, func() bool { return len(eng.keys()) == 1 }, "the second start")
+	if err := ing.Down(); err != nil {
+		t.Errorf("with an engine: %v", err)
+	}
+	eng.crash()
+	waitUntil(t, func() bool { return ing.Down() != nil }, "the reason after a crash")
+	waitUntil(t, func() bool { return eng.startCount() == 2 && ing.Down() == nil }, "the third start")
+
+	cancel()
+	<-done
+	if !eng.isStopped() {
+		t.Error("Run returned without stopping the engine")
+	}
+}
+
+// An engine whose API never opens is no engine either.
+func TestAnEngineThatNeverGetsReadyIsDown(t *testing.T) {
+	eng := newFakeEngine()
+	eng.hangs = true
+	ing := ingest.New(&memStore{}, eng, ingest.Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { ing.Run(ctx); close(done) }()
+	waitUntil(t, func() bool { return ing.Down() != nil }, "the reason")
+	cancel()
+	<-done
 }
 
 func TestNotifyTriggersImmediateReconcile(t *testing.T) {
@@ -259,7 +324,7 @@ func TestNotifyTriggersImmediateReconcile(t *testing.T) {
 	ing := ingest.New(st, eng, ingest.Options{Interval: time.Hour})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { _ = ing.Run(ctx) }()
+	go ing.Run(ctx)
 	waitUntil(t, func() bool { return eng.startCount() == 1 }, "engine start")
 
 	st.set(cam(t, "late", true, false))

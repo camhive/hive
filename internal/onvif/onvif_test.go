@@ -3,7 +3,9 @@ package onvif_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +173,25 @@ func TestSystemDateAndTime(t *testing.T) {
 		}
 		if drift := time.Until(got); got.Location() != time.UTC || drift < 43*time.Second || drift > 47*time.Second {
 			t.Fatalf("%s: camera time %v, drift %s, want about 45s in UTC", name, got, drift)
+		}
+	}
+}
+
+// Anyone may ask for the clock, so the login goes along only after a refusal.
+func TestTheClockIsAskedWithoutTheLoginFirst(t *testing.T) {
+	for name, want := range map[string][]bool{"open": {false}, "with credentials": {false, true}} {
+		cam, _ := mockCamera(t, func(c *camsim.Config) {
+			if len(want) > 1 {
+				c.Username, c.Password = "admin", "secret"
+			}
+		})
+		var logins []bool
+		front := inFront(t, cam, func(_ http.ResponseWriter, body string) bool {
+			logins = append(logins, strings.Contains(body, "UsernameToken"))
+			return false
+		})
+		if _, err := clientOf(front.URL).SystemDateAndTime(ctx(t)); err != nil || !slices.Equal(logins, want) {
+			t.Errorf("%s: %v, requests with the login: %v, want %v", name, err, logins, want)
 		}
 	}
 }

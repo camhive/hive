@@ -31,12 +31,12 @@ func TestMotionWhileAtHomeIsSentQuiet(t *testing.T) {
 	go ag.Run(ctx, l.emit, time.Hour)
 
 	home.Store(true)
-	ag.PromptStart(store.Event{ID: 1, Camera: "a", Kind: "motion", At: time.Now()})
+	ag.PromptStart(store.Event{ID: 1, Camera: "a", Kind: "motion", At: time.Now()}, false)
 	waitNames(t, l, 1)
 	ag.EmitStart(store.Event{ID: 2, Kind: "storage.low", At: time.Now()})
 	waitNames(t, l, 2)
 	home.Store(false)
-	ag.PromptStart(store.Event{ID: 3, Camera: "a", Kind: "motion", At: time.Now()})
+	ag.PromptStart(store.Event{ID: 3, Camera: "a", Kind: "motion", At: time.Now()}, false)
 	waitNames(t, l, 3)
 
 	quiet := make([]any, 0, len(l.got))

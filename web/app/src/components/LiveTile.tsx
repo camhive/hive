@@ -6,6 +6,7 @@ import { backoffMs } from "@/lib/reconnect";
 import { useOnScreen } from "@/lib/useOnScreen";
 import { useLiveSound } from "@/lib/liveSound";
 import { CareBadge } from "@/components/CameraCare";
+import { CameraOffline } from "@/components/CameraOffline";
 
 export interface LiveTileProps {
   /** The hive the camera belongs to; the remembered sound choice is per hive and camera. */
@@ -19,6 +20,8 @@ export interface LiveTileProps {
   paused?: boolean;
   peer?: PeerFactory;
   children?: React.ReactNode; // PTZ controls etc.
+  /** Whether the viewer owns the hive and can act on what is wrong with the camera (#194). */
+  owner?: boolean;
   /** Makes the picture a button that opens this camera. */
   onOpen?: () => void;
   /** Shows a "Recordings" button that opens this camera at its timeline (#84). */
@@ -29,7 +32,7 @@ export interface LiveTileProps {
  * One camera: video element, WebRTC session with reconnect, status line.
  * A tile scrolled out of view stops its session, so a long grid only streams what is on screen.
  */
-export function LiveTile({ hiveId, camera, health, stream, signal, iceServers, paused, peer, children, onOpen, onRecordings }: LiveTileProps) {
+export function LiveTile({ hiveId, camera, health, stream, signal, iceServers, paused, peer, children, owner, onOpen, onRecordings }: LiveTileProps) {
   const { t } = useTranslation();
   const video = useRef<HTMLVideoElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -93,6 +96,9 @@ export function LiveTile({ hiveId, camera, health, stream, signal, iceServers, p
           <span className="h-8 w-8 rounded-full border-2 border-white/15 border-t-white/70 animate-spin" />
         </div>
       )}
+      {/* The opened camera has room for what to do; a tile of the grid opens it. */}
+      <CameraOffline camera={camera} health={health} owner={owner} brief={!!onOpen}
+        className={`pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-4 text-center text-white/90 ${onOpen ? "text-xs" : "pt-6 text-xs sm:text-sm sm:px-12"}`} />
       <div className="pointer-events-none absolute top-0 left-0 right-0 flex items-center justify-between gap-2 px-2.5 pt-2 pb-6 text-xs text-white" style={{ background: "linear-gradient(rgba(0,0,0,.55), transparent)" }}>
         <span className="flex min-w-0 items-center gap-2">
           {live && <span className="dot" style={{ color: "var(--accent)" }} aria-hidden="true" />}

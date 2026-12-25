@@ -137,6 +137,24 @@ describe("Transport.fetch", () => {
     expect((await t2.fetch(hive, "/v0/cameras", { token: "bad" })).status).toBe(401);
   });
 
+  it("keeps the LAN when the app itself cancels a request (#221)", async () => {
+    const urls: string[] = [];
+    const fetch = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
+      urls.push(String(url));
+      if (String(url).endsWith("/healthz")) return Promise.resolve(new Response("{}"));
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)));
+    });
+    const t = new Transport({ fetch });
+    await t.select(hive);
+    const ctl = new AbortController();
+    const res = t.fetch(hive, "/v0/cameras/cam_1/events/2/thumbnail", { token: "tok", signal: ctl.signal });
+    await vi.waitFor(() => expect(urls).toHaveLength(2));
+    ctl.abort();
+    await expect(res).rejects.toMatchObject({ name: "AbortError" });
+    expect(t.remembered("hv_1")).toMatchObject({ path: "lan" });
+    expect(urls.some((u) => u.includes("relay"))).toBe(false);
+  });
+
   it("never sends a local session's token through the relay (#57)", async () => {
     const urls: string[] = [];
     let lanAlive = true;

@@ -75,6 +75,29 @@ func TestEnablingLeavesTheArchiveUnlockedAndRefusesASecondTime(t *testing.T) {
 	}
 }
 
+// What must never lie on the disk in clear, not even until the next
+// sealing pass, asks for the key: none is needed while encryption is off,
+// and encryption without a readable public key is an error, not "off".
+func TestNoKeyToSealToIsNotEncryptionOff(t *testing.T) {
+	dir := t.TempDir()
+	v := archivekey.New(dir)
+	if to, err := v.MustSealTo(); to != nil || err != nil {
+		t.Fatalf("off: %v, %v; want no key and no error", to, err)
+	}
+	if err := v.Enable(pass); err != nil {
+		t.Fatal(err)
+	}
+	if to, err := v.MustSealTo(); to == nil || err != nil {
+		t.Fatalf("on: %v, %v; want the key", to, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "recipient.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if to, err := archivekey.New(dir).MustSealTo(); to != nil || !errors.Is(err, archivekey.ErrNoPublicKey) {
+		t.Fatalf("on without its public key: %v, %v; want ErrNoPublicKey", to, err)
+	}
+}
+
 func TestAWeakPassphraseIsRefused(t *testing.T) {
 	v := archivekey.New(t.TempDir())
 	for _, p := range []string{"", "short", string(bytes.Repeat([]byte("x"), auth.MaxPasswordLen+1))} {
@@ -416,5 +439,38 @@ func TestConcurrentPassphraseChangesDoNotBothSucceed(t *testing.T) {
 	}
 	if err := archivekey.New(dir).Unlock(next[won]); err != nil {
 		t.Fatalf("the winner's passphrase: %v", err)
+	}
+}
+
+// #231: a program that only reads the archive unlocks it too, but leaves the
+// keyring's directory as it found it, also what Unlock repairs for the Hive.
+func TestAReadOnlyVaultUnlocksWithoutWriting(t *testing.T) {
+	dir := t.TempDir()
+	hive := archivekey.New(dir)
+	if err := hive.Enable(pass); err != nil {
+		t.Fatal(err)
+	}
+	path := sealed(t, hive, []byte("footage"))
+	if err := os.Remove(filepath.Join(dir, "recipient.txt")); err != nil {
+		t.Fatal(err)
+	}
+	v := archivekey.New(dir, archivekey.ReadOnly())
+	if err := v.Unlock(other); !errors.Is(err, archivekey.ErrWrongPassphrase) {
+		t.Fatalf("a wrong passphrase: %v", err)
+	}
+	if err := v.Unlock(pass); err != nil {
+		t.Fatal(err)
+	}
+	f, err := v.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if got := readAllAt(t, f); string(got) != "footage" {
+		t.Errorf("read %q", got)
+	}
+	left, err := os.ReadDir(dir)
+	if err != nil || len(left) != 1 || left[0].Name() != "keyring.age" {
+		t.Errorf("the keyring's directory holds %v, %v", left, err)
 	}
 }

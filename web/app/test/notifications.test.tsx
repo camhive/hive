@@ -6,7 +6,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "../src/App";
 import { makeRouter } from "../src/router";
 import { CameraAlerts } from "../src/components/CameraAlerts";
-import { cameraPrefs, KINDS, muteUntil, mutedFor, toSave, withCamera, withKind, type Mute, type NotifySettings, type Outage } from "../src/lib/notify";
+import type { Hive } from "../src/lib/hives";
+import { cameraPrefs, KINDS, muteUntil, mutedFor, toSave, withCamera, withKind, type CameraNotify, type Mute, type NotifySettings, type Outage } from "../src/lib/notify";
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
@@ -26,6 +27,9 @@ const defaults: NotifySettings = {
   cameras: [],
   channels: ["email"],
 };
+
+/** A hive as the cloud lists it, by default one without person detection. */
+const hive = (capabilities: string[] = ["motion"]) => ({ id: "hv_1", name: "Home", capabilities }) as unknown as Hive;
 
 type Call = { key: string; body?: unknown };
 
@@ -229,7 +233,7 @@ describe("notification settings", () => {
     const puts = stubCloud({ ...defaults, cameras: [other] });
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <CameraAlerts hiveId="hv_1" cameraId="cam_1" />
+        <CameraAlerts hive={hive()} cameraId="cam_1" />
       </QueryClientProvider>,
     );
     const user = userEvent.setup();
@@ -241,6 +245,56 @@ describe("notification settings", () => {
     await waitFor(() => expect(puts).toHaveLength(2));
     expect(puts[1]?.time_zone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
     expect(puts[1]?.cameras).toEqual([other, { hive_id: "hv_1", camera_id: "cam_1", motion: false, cooldown_minutes: 30 }]);
+  });
+});
+
+describe("every motion or persons only (#226)", () => {
+  const cam = (over: Partial<CameraNotify> = {}): CameraNotify => ({ hive_id: "hv_1", camera_id: "cam_1", motion: true, cooldown_minutes: 5, ...over });
+  const show = async (capabilities: string[], ...cameras: CameraNotify[]) => {
+    const puts = stubCloud({ ...defaults, cameras });
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <CameraAlerts hive={hive(capabilities)} cameraId="cam_1" />
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("checkbox", { name: "Motion notifications for this camera" });
+    return { puts, user: userEvent.setup() };
+  };
+  const choice = () => screen.queryByRole("combobox", { name: "Notify about" });
+
+  it("offers the choice for a hive that detects persons, starts at every motion and says what persons only does", async () => {
+    const { puts, user } = await show(["motion", "analytics.objects"], cam());
+    expect(choice()).toHaveDisplayValue("Every motion");
+    expect(within(choice()!).getAllByRole("option").map((o) => o.textContent)).toEqual(["Every motion", "Persons only"]);
+    expect(screen.queryByText(/could not check/)).toBeNull();
+    expect(choice()).not.toHaveAttribute("aria-describedby");
+    await user.selectOptions(choice()!, "Persons only");
+    await waitFor(() => expect(puts[0]?.cameras).toEqual([cam({ persons_only: true })]));
+    expect(await screen.findByText(/could not check/)).toBeInTheDocument();
+    expect(choice()).toHaveDisplayValue("Persons only");
+    expect(choice()).toHaveAccessibleDescription(/could not check/);
+  });
+
+  it("does not offer it for a hive that cannot detect persons", async () => {
+    await show(["motion"], cam());
+    expect(choice()).toBeNull();
+  });
+
+  it("keeps a stored choice in sight when the hive no longer detects persons, says what happens and lets it go", async () => {
+    const { puts, user } = await show(["motion"], cam({ persons_only: true }));
+    expect(choice()).toHaveDisplayValue("Persons only");
+    expect(screen.getByText("This hive cannot detect persons right now, so every motion notifies.")).toBeInTheDocument();
+    expect(choice()).toHaveAccessibleDescription("This hive cannot detect persons right now, so every motion notifies.");
+    await user.selectOptions(choice()!, "Every motion");
+    await waitFor(() => expect(puts[0]?.cameras).toEqual([cam({ persons_only: false })]));
+    await waitFor(() => expect(choice()).toBeNull());
+  });
+
+  it("is off with the camera's motion, and other changes keep it", async () => {
+    const { puts, user } = await show(["analytics.objects"], cam({ persons_only: true }));
+    await user.click(screen.getByRole("checkbox", { name: "Motion notifications for this camera" }));
+    await waitFor(() => expect(puts[0]?.cameras).toEqual([cam({ motion: false, persons_only: true })]));
+    await waitFor(() => expect(choice()).toBeDisabled());
   });
 });
 

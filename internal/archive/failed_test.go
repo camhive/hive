@@ -1,7 +1,9 @@
 package archive_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -25,5 +27,23 @@ func TestAFailedReconcileIsReported(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the failed reconcile was not reported")
+	}
+}
+
+// #250: a hive that stops in the middle of a reconcile counted its own stop
+// as a failed write.
+func TestAStoppedReconcileIsNoFailure(t *testing.T) {
+	st := openStore(t)
+	var log bytes.Buffer
+	failures := 0
+	idx := archive.NewIndex(st, archive.WithFailed(func(error) { failures++ }), archive.WithLogger(slog.New(slog.NewTextHandler(&log, nil))))
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	_ = st.Close()
+
+	idx.Run(stopped, t.TempDir(), time.Hour) // one pass, then the end
+
+	if failures != 0 || log.Len() != 0 {
+		t.Fatalf("a stop reported %d failures and logged %q", failures, log.String())
 	}
 }

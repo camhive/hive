@@ -64,35 +64,49 @@ func RemoveEmptyDay(segmentPath string) {
 // is an error, returned with the first path it did delete ("" for none),
 // so a caller can tell a segment that went from one that stayed. remove
 // deletes one path and fails with fs.ErrNotExist when there is nothing
-// there.
+// there. The segment's thumbnails go first, so that a crash in between
+// leaves footage without its thumbnail and never the reverse; one that
+// cannot go does not keep the footage: when no file of the segment is
+// left but a thumbnail is, the error is ErrThumbnailStays.
 func (i *Index) RemoveFile(seg Segment, remove func(path string) error) (string, error) {
 	i.place.Lock()
 	defer i.place.Unlock()
-	removed := ""
-	var failed []error
-	for _, p := range append(copiesOf(seg), i.takeStrays(seg)...) {
-		err := remove(p)
-		switch {
-		case err == nil && removed == "":
-			removed = p
-		case err != nil && !errors.Is(err, fs.ErrNotExist):
-			failed = append(failed, err)
-		}
-	}
+	thumbs, listErr := thumbnailsOf(seg)
+	_, thumbErr := removeEach(thumbs, remove)
+	removed, err := removeEach(append(copiesOf(seg), i.takeStrays(seg)...), remove)
+	thumbErr = errors.Join(listErr, thumbErr)
 	switch {
-	case len(failed) > 0:
-		return removed, errors.Join(failed...)
+	case err != nil:
+		return removed, errors.Join(err, thumbErr)
+	case thumbErr != nil:
+		return removed, fmt.Errorf("%w: %w", ErrThumbnailStays, thumbErr)
 	case removed == "":
 		return "", fs.ErrNotExist
 	}
 	return removed, nil
 }
 
+// removeEach deletes paths with remove, those that are there: the first
+// it deleted ("" for none), and every failure.
+func removeEach(paths []string, remove func(path string) error) (first string, err error) {
+	var failed []error
+	for _, p := range paths {
+		err := remove(p)
+		switch {
+		case err == nil && first == "":
+			first = p
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			failed = append(failed, err)
+		}
+	}
+	return first, errors.Join(failed...)
+}
+
 // copiesOf are the places a segment's file can be from its row's path:
 // in its stream directory or its day directory, plain or sealed.
 func copiesOf(seg Segment) []string {
+	day := plainPlace(seg)
 	seg.Path = strings.TrimSuffix(seg.Path, SealedExt)
-	day := placed(seg)
 	flat := filepath.Join(filepath.Dir(filepath.Dir(day)), filepath.Base(day))
 	var out []string
 	for _, p := range []string{seg.Path, flat, day} {
@@ -107,9 +121,10 @@ func copiesOf(seg Segment) []string {
 
 // tree is one read of the archive.
 type tree struct {
-	segs []Segment            // the segment files read, with their sizes
-	days map[string]time.Time // every day directory seen, with its modification time
-	left map[string]bool      // day directories left unread: unchanged since they were last read
+	segs   []Segment            // the segment files read, with their sizes
+	thumbs []thumbnailFile      // the thumbnails in the day directories read
+	days   map[string]time.Time // every day directory seen, with its modification time
+	left   map[string]bool      // day directories left unread: unchanged since they were last read
 }
 
 // readTree reads the archive under root: every camera's stream
@@ -204,9 +219,13 @@ func (i *Index) readDay(root, dir string, e fs.DirEntry, unchanged func(string, 
 	return nil
 }
 
-// add takes a segment file with its size; other files, and files gone
-// since the listing, are not segments.
+// add takes a segment file with its size, or a thumbnail; other files,
+// and segments gone since the listing, are neither.
 func (t *tree) add(root, path string, e fs.DirEntry) {
+	if f, ok := parseThumbnailFile(root, path); ok {
+		t.thumbs = append(t.thumbs, f)
+		return
+	}
 	seg, ok := ParsePath(root, path)
 	if !ok {
 		return

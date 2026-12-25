@@ -78,10 +78,11 @@ func (c *Client) subscribe(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(out.Address) == "" {
+	sub := serviceURL(c.device, out.Address)
+	if sub == "" {
 		return "", fmt.Errorf("%w: no subscription address", ErrNoEvents)
 	}
-	return c.rebase(strings.TrimSpace(out.Address)), nil
+	return sub, nil
 }
 
 // unsupported reports whether a fault says the camera cannot do what was

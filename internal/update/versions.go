@@ -9,19 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 )
-
-// BundleFiles are the executables of a Hive bundle (ADR-0018 §1).
-var BundleFiles = func() []string {
-	ext := ""
-	if runtime.GOOS == "windows" {
-		ext = ".exe"
-	}
-	return []string{"hive" + ext, "mediamtx" + ext, "hive-updater" + ext}
-}()
 
 // ErrNoVersion means there is no version to run or to go back to.
 var ErrNoVersion = errors.New("update: no version")
@@ -32,7 +22,8 @@ var ErrUnsafeDir = errors.New("update: directory not private to the updater")
 // ErrChanged means a stored bundle no longer matches what was installed.
 var ErrChanged = errors.New("update: stored bundle changed since it was installed")
 
-// manifest records each bundle file's SHA-256 when a version is added.
+// manifest records the SHA-256 of each file of a version when it is added,
+// the bundle's own ManifestName included.
 const manifest = "MANIFEST.json"
 
 // Versions is the updater's store under the data directory:
@@ -65,10 +56,31 @@ func (s *Versions) Has(v Version) bool {
 	return true
 }
 
-// Add copies a bundle from src into the store with a manifest of its
-// hashes. A directory already there for v is replaced, never trusted:
+// Stored are the names of the versions in the store; none without a store.
+func (s *Versions) Stored() ([]string, error) {
+	entries, err := os.ReadDir(s.root())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	var out []string
+	for _, e := range entries {
+		if v, bad := ParseVersion(e.Name()); bad == nil && e.IsDir() && s.Has(v) {
+			out = append(out, e.Name())
+		}
+	}
+	return out, err
+}
+
+// Add copies the bundle in src into the store with a manifest of its
+// hashes: the files its bundle.json lists, each checked against it, or the
+// known ones when it has none. A bundle that fails leaves the store as it
+// was. A directory already there for v is replaced, never trusted:
 // whatever put it there was not this updater installing a verified bundle.
 func (s *Versions) Add(v Version, src string) error {
+	files, raw, err := bundleIn(src)
+	if err != nil {
+		return fmt.Errorf("update: add %s: %w", v, err)
+	}
 	tmp := s.path(v) + ".partial"
 	if err := os.RemoveAll(tmp); err != nil {
 		return err
@@ -76,23 +88,9 @@ func (s *Versions) Add(v Version, src string) error {
 	if err := os.MkdirAll(tmp, 0o750); err != nil {
 		return err
 	}
-	sums := map[string]string{}
-	for _, n := range BundleFiles {
-		if err := copyFile(filepath.Join(src, n), filepath.Join(tmp, n)); err != nil {
-			_ = os.RemoveAll(tmp)
-			return fmt.Errorf("update: add %s: %w", v, err)
-		}
-		sum, err := fileSHA256(filepath.Join(tmp, n))
-		if err != nil {
-			_ = os.RemoveAll(tmp)
-			return err
-		}
-		sums[n] = sum
-	}
-	raw, _ := json.Marshal(sums)
-	if err := os.WriteFile(filepath.Join(tmp, manifest), raw, 0o600); err != nil {
-		_ = os.RemoveAll(tmp)
-		return err
+	defer func() { _ = os.RemoveAll(tmp) }() // nothing once it is renamed
+	if err := copyBundle(src, tmp, files, raw); err != nil {
+		return fmt.Errorf("update: add %s: %w", v, err)
 	}
 	if err := os.RemoveAll(s.path(v)); err != nil {
 		return err
@@ -100,7 +98,38 @@ func (s *Versions) Add(v Version, src string) error {
 	return os.Rename(tmp, s.path(v))
 }
 
-// Verify checks a stored bundle against the manifest written by Add.
+// copyBundle copies files and their manifest (nil: none) from src to dst
+// and records the hashes of what it wrote.
+func copyBundle(src, dst string, files []BundleFile, raw []byte) (err error) {
+	sums := map[string]string{}
+	for _, f := range files {
+		if sums[f.Name], err = copyFile(src, dst, f); err != nil {
+			return err
+		}
+	}
+	if raw != nil {
+		if sums[ManifestName], err = placeManifest(dst, raw); err != nil {
+			return err
+		}
+	}
+	stored, _ := json.Marshal(sums)
+	return os.WriteFile(filepath.Join(dst, manifest), stored, 0o600)
+}
+
+func copyFile(src, dst string, f BundleFile) (string, error) {
+	in, err := os.Open(filepath.Join(src, f.Name)) //nolint:gosec // a checked name in a bundle directory chosen by the updater
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("%w: it lacks %s: %w", ErrBundle, f.Name, err)
+	}
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = in.Close() }()
+	return Place(dst, f, in)
+}
+
+// Verify checks every file of a stored bundle against the hashes written
+// by Add.
 func (s *Versions) Verify(v Version) error {
 	raw, err := os.ReadFile(filepath.Join(s.path(v), manifest))
 	if err != nil {
@@ -111,8 +140,13 @@ func (s *Versions) Verify(v Version) error {
 		return fmt.Errorf("%w: %s manifest", ErrChanged, v)
 	}
 	for _, n := range BundleFiles {
+		if sums[n] == "" {
+			return fmt.Errorf("%w: %s manifest lacks %s", ErrChanged, v, n)
+		}
+	}
+	for n, want := range sums {
 		got, err := fileSHA256(s.File(v, n))
-		if err != nil || got != sums[n] {
+		if err != nil || got != want {
 			return fmt.Errorf("%w: %s %s", ErrChanged, v, n)
 		}
 	}
@@ -130,23 +164,6 @@ func fileSHA256(p string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func copyFile(from, to string) error {
-	in, err := os.Open(from) //nolint:gosec // a bundle directory chosen by the updater
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755) //nolint:gosec // executables
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
 }
 
 // Current is the version to run.

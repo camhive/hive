@@ -362,14 +362,14 @@ func TestLicenseSetVerifiesStoresRestoresAndGates(t *testing.T) {
 	lic := hiveagent.NewLicensing(func() time.Time { return now })
 	// Attach licensing through a fresh agent sharing the store and verifier.
 	ag := hiveagent.New(hiveagent.Deps{Store: st, Verifier: ver, License: lic, Version: "t", Now: func() time.Time { return now }})
-	if lic.State() != auth.LicenseNone || lic.Effective().Int(entitlements.HivesMax) != 1 || lic.Usable() {
+	if lic.State() != auth.LicenseNone || lic.Effective().Int(entitlements.HivesMax) != 3 || lic.Usable() {
 		t.Fatal("no license: Free seed, offline tokens refused")
 	}
-	pro := entitlements.OnPlan(entitlements.PlanPro).Set
-	good, _ := iss.IssueLicense(auth.License{HiveID: "hv_1", Entitlements: pro, IssuedAt: now, ExpiresAt: now.Add(auth.LicenseTTL)})
+	supporter := entitlements.OnPlan(entitlements.PlanSupporter).Set
+	good, _ := iss.IssueLicense(auth.License{HiveID: "hv_1", Entitlements: supporter, IssuedAt: now, ExpiresAt: now.Add(auth.LicenseTTL)})
 	other, _ := auth.NewIssuer("k1")
-	forged, _ := other.IssueLicense(auth.License{HiveID: "hv_1", Entitlements: pro, IssuedAt: now, ExpiresAt: now.Add(auth.LicenseTTL)})
-	foreign, _ := iss.IssueLicense(auth.License{HiveID: "hv_2", Entitlements: pro, IssuedAt: now, ExpiresAt: now.Add(auth.LicenseTTL)})
+	forged, _ := other.IssueLicense(auth.License{HiveID: "hv_1", Entitlements: supporter, IssuedAt: now, ExpiresAt: now.Add(auth.LicenseTTL)})
+	foreign, _ := iss.IssueLicense(auth.License{HiveID: "hv_2", Entitlements: supporter, IssuedAt: now, ExpiresAt: now.Add(auth.LicenseTTL)})
 	for _, bad := range []string{forged, foreign, "garbage"} {
 		if r := run(t, ag, "license.set", map[string]string{"token": bad}); r.Error != protocol.ErrCodeInvalid {
 			t.Fatalf("bad license = %+v", r)
@@ -394,7 +394,7 @@ func TestLicenseSetVerifiesStoresRestoresAndGates(t *testing.T) {
 	late := now.Add(auth.LicenseTTL + auth.LicenseGrace + time.Hour)
 	lic3 := hiveagent.NewLicensing(func() time.Time { return late })
 	lic3.Set(lic2.Current())
-	if lic3.State() != auth.LicenseExpired || lic3.Effective().Int(entitlements.HivesMax) != 1 || lic3.Usable() {
+	if lic3.State() != auth.LicenseExpired || lic3.Effective().Int(entitlements.HivesMax) != 3 || lic3.Usable() {
 		t.Fatalf("expired = %s %v", lic3.State(), lic3.Effective())
 	}
 	grace := now.Add(auth.LicenseTTL + 24*time.Hour)
@@ -406,14 +406,25 @@ func TestLicenseSetVerifiesStoresRestoresAndGates(t *testing.T) {
 }
 
 // ADR-0022: the heartbeat carries the capability list, so the cloud and
-// the hive list know it without a LAN or relay connection.
+// the hive list know it without a LAN or relay connection; a conditional one
+// (ADR-0025) is in it only while it holds.
 func TestHeartbeatCarriesTheCapabilities(t *testing.T) {
-	ag, _, _, _ := newAgent(t)
-	raw, _ := json.Marshal(ag.Heartbeat())
-	var hb struct {
-		Capabilities []string `json:"capabilities"`
+	works := false
+	now := func() []string { return capability.Names(func(string) bool { return works }) }
+	plain, _, _, _ := newAgent(t)
+	ag := hiveagent.New(hiveagent.Deps{Capabilities: now})
+	check := func(ag *hiveagent.Agent, want []string) {
+		t.Helper()
+		raw, _ := json.Marshal(ag.Heartbeat())
+		var hb struct {
+			Capabilities []string `json:"capabilities"`
+		}
+		if err := json.Unmarshal(raw, &hb); err != nil || !slices.Equal(hb.Capabilities, want) {
+			t.Fatalf("heartbeat capabilities = %v (%v), want %v", hb.Capabilities, err, want)
+		}
 	}
-	if err := json.Unmarshal(raw, &hb); err != nil || !slices.Equal(hb.Capabilities, capability.Names()) {
-		t.Fatalf("heartbeat capabilities = %v (%v), want %v", hb.Capabilities, err, capability.Names())
-	}
+	check(plain, capability.Names(nil))
+	check(ag, capability.Names(nil))
+	works = true
+	check(ag, append([]string{capability.AnalyticsObjects}, capability.Names(nil)...))
 }

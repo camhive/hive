@@ -51,6 +51,9 @@ var (
 	ErrOn              = errors.New("archivekey: archive encryption is already on")
 	ErrWrongPassphrase = errors.New("archivekey: wrong passphrase")
 	ErrWeakPassphrase  = auth.ErrWeakPassword
+	// ErrNoPublicKey: encryption is on, but its public key is not readable
+	// until the owner unlocks the archive (Vault.Sealing).
+	ErrNoPublicKey = errors.New("archivekey: archive encryption is on without its public key")
 )
 
 func checkPassphrase(p string) error { return auth.CheckPassword(p, "") }

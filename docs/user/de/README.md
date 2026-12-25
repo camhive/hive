@@ -10,7 +10,7 @@ welche Hives Ihnen gehören und mit wem Sie sie teilen. Die **Web-App** unter
 `app.camhive.app` spricht direkt mit Ihrem Hive, wenn Sie zu Hause sind, und
 über unser Relay, wenn Sie unterwegs sind.
 
-Drei Dinge sind immer kostenlos und hängen nie von einem Abonnement ab:
+Drei Dinge sind immer kostenlos und hängen nie von unserer Cloud ab:
 Aufnahme, Ansehen im eigenen Netz und lokaler Export von Clips.
 
 ## In fünfzehn Minuten zum ersten Bild
@@ -32,7 +32,9 @@ Aufnahme, Ansehen im eigenen Netz und lokaler Export von Clips.
    [Kameras](cameras.md).
 5. **Ansehen.** Öffnen Sie den Hive: Jede Kamera läuft live; klicken Sie auf
    eine, um sie mit ihren Aufnahmen auf einer anklickbaren Zeitleiste zu
-   öffnen.
+   öffnen. Ein Hive unter Linux markiert auch Bewegung, in der er eine Person
+   erkennt: Was das verspricht und was nicht, steht unter
+   [Personenerkennung](person-detection.md).
 
 ## Wo Sie was finden
 
@@ -56,6 +58,7 @@ installieren, siehe [Wie die App Ihren Hive erreicht](connection.md).
 - [Hive installieren](install-hive.md)
 - [Kameras](cameras.md)
 - [Live und Archiv](live-and-archive.md)
+- [Personenerkennung](person-detection.md)
 - [Teilen](sharing.md)
 - [Konto und Tarife](account-and-plans.md)
 - [Wie die App Ihren Hive erreicht](connection.md)

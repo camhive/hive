@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -66,16 +65,14 @@ type Client struct {
 	events string // resolved event service XAddr, "" when unsupported
 }
 
-// Option customises a Client.
+// Option customises a Client. There is none outside this package's tests: no
+// caller can give the Client an HTTP client that follows a camera elsewhere.
 type Option func(*Client)
-
-// WithHTTPClient replaces the HTTP client (timeouts, proxies, tests).
-func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.http = h } }
 
 // NewClient creates a client for the camera's device service address, e.g.
 // "http://192.168.1.10/onvif/device_service".
 func NewClient(deviceXAddr string, creds Credentials, opts ...Option) *Client {
-	c := &Client{device: deviceXAddr, creds: creds, http: &http.Client{Timeout: 10 * time.Second}, now: time.Now}
+	c := &Client{device: deviceXAddr, creds: creds, http: newHTTPClient(), now: time.Now}
 	for _, o := range opts {
 		o(c)
 	}
@@ -160,8 +157,9 @@ func (c *Client) Profiles(ctx context.Context) ([]Profile, error) {
 	return profiles, nil
 }
 
-// StreamURI calls GetStreamUri for RTSP over TCP and returns the URI as the
-// camera gave it (query strings included).
+// StreamURI calls GetStreamUri for RTSP over TCP. The URI is the camera's
+// (port and query string included), but always on the host of its device
+// service address and without a login: the Camera's login follows it.
 func (c *Client) StreamURI(ctx context.Context, profileToken string) (string, error) {
 	media, err := c.mediaXAddr(ctx)
 	if err != nil {
@@ -176,10 +174,7 @@ func (c *Client) StreamURI(ctx context.Context, profileToken string) (string, er
 	if err := c.call(ctx, media, body, "GetStreamUriResponse", &out); err != nil {
 		return "", err
 	}
-	if out.URI == "" {
-		return "", errors.New("onvif: empty stream uri")
-	}
-	return strings.TrimSpace(out.URI), nil
+	return streamURL(c.device, out.URI)
 }
 
 // SystemDateAndTime reads the camera's clock (GetSystemDateAndTime) in
@@ -234,9 +229,7 @@ func (c *Client) mediaXAddr(ctx context.Context) (string, error) {
 }
 
 // resolveServices fills media/ptz addresses once, preferring GetServices and
-// falling back to GetCapabilities. Addresses are rebased onto the device
-// address's scheme and host, because cameras often announce an internal or
-// stale address.
+// falling back to GetCapabilities.
 func (c *Client) resolveServices(ctx context.Context) error {
 	c.mu.Lock()
 	resolved := c.media != ""
@@ -257,12 +250,12 @@ func (c *Client) resolveServices(ctx context.Context) error {
 		svc.media = strings.Replace(c.device, "device_service", "media_service", 1)
 	}
 	c.mu.Lock()
-	c.media, c.ptz, c.events = c.rebase(svc.media), c.rebase(svc.ptz), c.rebase(svc.events)
+	c.media, c.ptz, c.events = svc.media, svc.ptz, svc.events
 	c.mu.Unlock()
 	return nil
 }
 
-// xaddrs are service addresses as the camera announced them.
+// xaddrs are the services that the camera announced, each a serviceURL.
 type xaddrs struct {
 	media, ptz, events string
 }
@@ -296,11 +289,11 @@ func (c *Client) fromServices(ctx context.Context) (xaddrs, error) {
 	for _, s := range out.Services {
 		switch strings.TrimSpace(s.Namespace) {
 		case nsMedia:
-			svc.media = strings.TrimSpace(s.XAddr)
+			svc.media = serviceURL(c.device, s.XAddr)
 		case nsPTZ:
-			svc.ptz = strings.TrimSpace(s.XAddr)
+			svc.ptz = serviceURL(c.device, s.XAddr)
 		case nsEvents:
-			svc.events = strings.TrimSpace(s.XAddr)
+			svc.events = serviceURL(c.device, s.XAddr)
 		}
 	}
 	return svc, nil
@@ -316,22 +309,7 @@ func (c *Client) fromCapabilities(ctx context.Context) (xaddrs, error) {
 	if err := c.call(ctx, c.device, body, "GetCapabilitiesResponse", &out); err != nil {
 		return xaddrs{}, err
 	}
-	return xaddrs{media: strings.TrimSpace(out.Media), ptz: strings.TrimSpace(out.PTZ), events: strings.TrimSpace(out.Events)}, nil
-}
-
-// rebase keeps the path of xaddr but uses the scheme and host we reached the
-// device service on.
-func (c *Client) rebase(xaddr string) string {
-	if xaddr == "" {
-		return ""
-	}
-	dev, err1 := url.Parse(c.device)
-	u, err2 := url.Parse(xaddr)
-	if err1 != nil || err2 != nil {
-		return xaddr
-	}
-	u.Scheme, u.Host = dev.Scheme, dev.Host
-	return u.String()
+	return xaddrs{media: serviceURL(c.device, out.Media), ptz: serviceURL(c.device, out.PTZ), events: serviceURL(c.device, out.Events)}, nil
 }
 
 // call posts one SOAP action and decodes the element named responseLocal
@@ -347,7 +325,7 @@ func (c *Client) callWith(ctx context.Context, xaddr, header, body, responseLoca
 		return err
 	}
 	req.Header.Set("Content-Type", "application/soap+xml; charset=utf-8")
-	resp, err := c.http.Do(req)
+	resp, err := c.send(req)
 	if err != nil {
 		return fmt.Errorf("onvif: %w", err)
 	}
@@ -363,7 +341,7 @@ func (c *Client) callWith(ctx context.Context, xaddr, header, body, responseLoca
 		return f
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("onvif: http %d from %s", resp.StatusCode, xaddr)
+		return fmt.Errorf("onvif: http %d from %s", resp.StatusCode, req.URL.Host) // not the query: some cameras put a login there
 	}
 	if out == nil {
 		return nil

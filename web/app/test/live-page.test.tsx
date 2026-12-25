@@ -89,7 +89,9 @@ function stub(state: StubState) {
     switch (`${req.method} ${u.pathname}`) {
       case "GET /v1/me": return json(200, { id: "acc_1", email: "anna@example.de", locale: "en", totp_enabled: false, created_at: "2026-11-09T00:00:00Z" });
       case "GET /v1/hives": return json(200, { hives: [hive], shared: [] });
-      case "POST /v1/hives/hv_1/access": return json(201, { token: "v4.public.tok", session_id: "s_1", expires_at: new Date(Date.now() + 900_000).toISOString(), offline: false, role: state.role, cameras: ["*"], hive, quality: state.quality, ice_servers: [{ urls: ["stun:stun.camhive.app:3478"] }, { urls: ["turn:turn.camhive.app:3478"], username: "u", credential: "c" }] });
+      case "POST /v1/hives/hv_1/access":
+        if (state.evicted && ((await req.json()) as { renewal?: boolean }).renewal) return json(429, { error: { code: "session_limit", message: "" } });
+        return json(201, { token: "v4.public.tok", session_id: "s_1", expires_at: new Date(Date.now() + 900_000).toISOString(), offline: false, role: state.role, cameras: ["*"], hive, quality: state.quality, ice_servers: [{ urls: ["stun:stun.camhive.app:3478"] }, { urls: ["turn:turn.camhive.app:3478"], username: "u", credential: "c" }] });
       case "GET /v1/hives/hv_1/sessions": return json(200, { sessions: state.evicted ? [] : [{ id: "s_1", account_id: "acc_1", kind: "online", client: "web", issued_at: "", expires_at: "", mine: true }], server_time: "" });
       case "POST /v1/hives/hv_1/signal/offer": {
         if (state.offerFails > 0) { state.offerFails--; return json(502, { error: { code: "hive_unreachable", message: "" } }); }

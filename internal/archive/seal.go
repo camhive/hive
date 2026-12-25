@@ -23,7 +23,14 @@ const SealedExt = ".age"
 
 // sealingExt ends the temp file a seal is written to; ParsePath ignores it
 // and the next sealing pass removes it if a crash left it behind.
-const sealingExt = SealedExt + ".tmp"
+const sealingExt = SealedExt + tempExt
+
+const tempExt = ".tmp"
+
+// tempOf is the temp file, beside it, that path is written to first.
+func tempOf(path string) string {
+	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+tempExt)
+}
 
 // ErrLocked means a file is sealed and the archive key is locked: the owner
 // has not unlocked it since the hive started, or locked it again.
@@ -47,7 +54,7 @@ func SealFile(path string, to age.Recipient) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := putSealed(tmp, out); err != nil {
+		if err := putTemp(tmp, out); err != nil {
 			return "", err
 		}
 	} else if err != nil {
@@ -66,15 +73,15 @@ func sealTemp(src, out string, to age.Recipient) (string, error) {
 		return "", err
 	}
 	defer func() { _ = in.Close() }()
-	tmp := filepath.Join(filepath.Dir(out), "."+filepath.Base(out)+".tmp")
+	tmp := tempOf(out)
 	if err := writeSynced(tmp, func(w io.Writer) error { return SealTo(w, in, to) }); err != nil {
 		return "", err
 	}
 	return tmp, nil
 }
 
-// putSealed renames a seal's temp file to out (or removes it on failure).
-func putSealed(tmp, out string) error {
+// putTemp renames a temp file to out (or removes it on failure).
+func putTemp(tmp, out string) error {
 	if err := os.Rename(tmp, out); err != nil {
 		_ = os.Remove(tmp)
 		return err
@@ -238,7 +245,10 @@ func (i *Index) Seal(ctx context.Context, root string, to age.Recipient, now tim
 	}
 	removeTempSeals(t.segs)
 	markIncomplete(t.segs)
-	n, plain, err := i.sealAll(ctx, t.segs, to, now)
+	plain := map[string]bool{}
+	thumbErr := i.sealThumbnails(ctx, t, to, plain) // small, so before the footage
+	n, err := i.sealAll(ctx, t.segs, to, now, plain)
+	err = errors.Join(thumbErr, err)
 	if ctx.Err() == nil {
 		i.sealed = daysWithout(t, plain, began)
 		if full {
@@ -248,15 +258,14 @@ func (i *Index) Seal(ctx context.Context, root string, to age.Recipient, now tim
 	return n, err
 }
 
-// sealAll seals the closed plain segments of segs, says in which
-// directories plain ones are left, and stops with ctx.
-func (i *Index) sealAll(ctx context.Context, segs []Segment, to age.Recipient, now time.Time) (int, map[string]bool, error) {
+// sealAll seals the closed plain segments of segs, notes in plain the
+// directories where plain ones are left, and stops with ctx.
+func (i *Index) sealAll(ctx context.Context, segs []Segment, to age.Recipient, now time.Time, plain map[string]bool) (int, error) {
 	n := 0
-	plain := map[string]bool{}
 	var failed []error
 	for _, seg := range segs {
 		if err := ctx.Err(); err != nil {
-			return n, plain, err
+			return n, err
 		}
 		if seg.Sealed() {
 			continue
@@ -275,7 +284,7 @@ func (i *Index) sealAll(ctx context.Context, segs []Segment, to age.Recipient, n
 			n++
 		}
 	}
-	return n, plain, errors.Join(failed...)
+	return n, errors.Join(failed...)
 }
 
 // sealLocked is sealOne under the index lock.
@@ -326,7 +335,7 @@ func (i *Index) placeSealed(ctx context.Context, seg Segment, tmp, out string) (
 		return false, nil // deleted while it was sealed
 	}
 	if tmp != "" {
-		if err := putSealed(tmp, out); err != nil {
+		if err := putTemp(tmp, out); err != nil {
 			return false, fmt.Errorf("archive: seal %s: %w", seg.Path, err)
 		}
 	}
@@ -344,15 +353,16 @@ func (i *Index) placeSealed(ctx context.Context, seg Segment, tmp, out string) (
 	return true, i.repo.Upsert(ctx, toRow(seg))
 }
 
-// removeTempSeals removes the temp files of seals a crash cut off; only
-// Seal writes them, under the index lock, so none is in progress.
+// removeTempSeals removes the temp files of segments' seals a crash cut
+// off; only Seal writes them, under the index lock, so none is in
+// progress. A thumbnail's may be (RemoveOrphanThumbnails takes those).
 func removeTempSeals(segs []Segment) {
 	dirs := map[string]bool{}
 	for _, s := range segs {
 		dirs[filepath.Dir(s.Path)] = true
 	}
 	for d := range dirs {
-		tmps, _ := filepath.Glob(filepath.Join(d, ".*"+sealingExt)) // the pattern is fixed and valid
+		tmps, _ := filepath.Glob(filepath.Join(d, ".*.mp4"+sealingExt)) // the pattern is fixed and valid
 		for _, t := range tmps {
 			_ = os.Remove(t)
 		}

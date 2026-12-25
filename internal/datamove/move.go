@@ -61,7 +61,7 @@ type Result struct {
 	UnreadableSegments int // the old disk could not read them
 	UnreadableBytes    int64
 	Unreadable         []string // the first few
-	Unusual            []string // links and special files in the archive, not copied
+	Unusual            []string // links, special files and oversized thumbnails in the archive, not copied
 	Missing            []string // files a hive may lack (an unclaimed hive has no cloud.json)
 }
 
@@ -383,6 +383,9 @@ func (m *mover) copyArchive(ctx context.Context, res *Result) error {
 		return err
 	}
 	m.dropEarlier(take, l.segments)
+	if err := m.copyThumbnails(ctx, l, take); err != nil {
+		return err
+	}
 	fmt.Fprintf(m.o.Progress, "copied and verified %d archive segments (%s)\n", res.CopiedSegments, size(res.CopiedBytes))
 	return nil
 }
@@ -434,6 +437,42 @@ func (m *mover) copySegments(ctx context.Context, root string, take []segment, r
 		if (i+1)%100 == 0 {
 			fmt.Fprintf(m.o.Progress, "archive: %d of %d segments\n", i+1, len(take))
 		}
+	}
+	return nil
+}
+
+// copyThumbnails copies the thumbnails beside the segments taken (#205):
+// some kilobytes each, so they are not weighed against the new disk. One
+// the old disk cannot read is left behind and said so. A copy an earlier
+// run made of one sealed since goes: it is in clear.
+func (m *mover) copyThumbnails(ctx context.Context, l listing, take []segment) error {
+	for _, s := range take {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for _, rel := range l.thumbs[s.of] {
+			err := m.copyThumbnail(l.root, rel)
+			if unreadable(err) {
+				fmt.Fprintf(m.o.Progress, "thumbnail %s cannot be read and stays behind: %v\n", rel, err)
+			} else if err != nil {
+				return fmt.Errorf("datamove: archive %s: %w", rel, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (m *mover) copyThumbnail(root, rel string) error {
+	to := filepath.Join(m.newArchive(), rel)
+	if _, err := copyFile(filepath.Join(root, rel), to, false); err != nil {
+		return err
+	}
+	plain, sealed := strings.CutSuffix(to, archive.SealedExt)
+	if !sealed {
+		return nil
+	}
+	if err := os.Remove(plain); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
 }
@@ -621,7 +660,7 @@ func (m *mover) report(res Result) {
 		fmt.Fprintf(out, "could not be read from the old disk: %d segments (%s), for example:\n  %s\n", res.UnreadableSegments, size(res.UnreadableBytes), strings.Join(res.Unreadable, "\n  "))
 	}
 	if len(res.Unusual) > 0 {
-		fmt.Fprintf(out, "not copied, not files: %d links or special files in the archive, for example %s\n", len(res.Unusual), res.Unusual[0])
+		fmt.Fprintf(out, "not copied: %d links, special files or files too large for a thumbnail in the archive, for example %s\n", len(res.Unusual), res.Unusual[0])
 	}
 	if len(res.Missing) > 0 {
 		fmt.Fprintln(out, "not on the old disk either (nothing to copy):", strings.Join(res.Missing, ", "))

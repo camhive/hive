@@ -41,14 +41,14 @@ export function EncryptionSettings({ hive, state }: { hive: Hive; state: Fact[] 
 
 function EncryptionPanel({ hive }: { hive: Hive }) {
   const { t } = useTranslation();
-  const { grant, access, local, localSession } = useGrant(hive);
+  const { grant, accessError, local, localSession } = useGrant(hive);
   const client = useHiveClient(hive, grant);
   const enc = useArchiveEncryption(hive, client);
   const { decision, probing } = useTransport(hive);
   useReportPresence(hive, client, presenceOf(local, decision, probing), true); // #147: only the owner opens this panel
   // Above every condition: a failed refetch must not reset the enable flow (ADR-0019 §4, the key file).
   const [flow, dispatch] = useReducer(enableStep, START);
-  const err = access.error ?? enc.error;
+  const err = accessError ?? enc.error;
   const problem = err ? <p role="alert" className="error text-sm mb-3">{errorMessage(t, err)}</p> : null;
   if (!client || !enc.data) return problem ?? <p className="muted text-sm">…</p>;
   return (
@@ -337,6 +337,13 @@ function ChangePassphrase({ hive, actions }: { hive: Hive; actions: EncryptionAc
   );
 }
 
+const lockNoticeId = (hive: Hive) => `archive-locked-${hive.id}`;
+
+/** Leads to the notice with the unlock from another place on the page. */
+export function focusLockNotice(hive: Hive): void {
+  document.getElementById(lockNoticeId(hive))?.focus();
+}
+
 /**
  * Where footage would be when the archive is locked (after every restart
  * of the hive): the owner unlocks in one tap, a member learns who can.
@@ -348,8 +355,8 @@ export function ArchiveLockNotice({ hive, client, owner, onUnlocked }: { hive: H
   const [open, setOpen] = useState(false);
   if (enc.data?.state !== "locked") return null;
   return (
-    <section aria-labelledby={`archive-locked-${hive.id}`} className="card callout text-sm space-y-2" data-testid="archive-locked">
-      <p id={`archive-locked-${hive.id}`}>{t(owner ? "encryption.lockedOwner" : "encryption.lockedMember")}</p>
+    <section aria-labelledby={lockNoticeId(hive)} className="card callout text-sm space-y-2" data-testid="archive-locked">
+      <p id={lockNoticeId(hive)} tabIndex={-1}>{t(owner ? "encryption.lockedOwner" : "encryption.lockedMember")}</p>
       {owner && !enc.data.sealing && <p data-testid="not-sealing">{t("encryption.notSealing")}</p>}
       {owner && client && (open ? <UnlockForm hive={hive} actions={encryptionActions(client)} onUnlocked={onUnlocked} />
         : <button type="button" className="btn min-h-11" onClick={() => setOpen(true)}>{t("encryption.unlock")}</button>)}

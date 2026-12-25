@@ -26,7 +26,7 @@ func TestHiveInfoTellsEveryMemberTheVersionAndCapabilities(t *testing.T) {
 	for _, c := range listed {
 		got = append(got, c.(string))
 	}
-	if !slices.Equal(got, capability.Names()) || !slices.Contains(got, "archive.delete") {
-		t.Fatalf("capabilities = %v, want %v", got, capability.Names())
+	if !slices.Equal(got, capability.Names(nil)) || !slices.Contains(got, "archive.delete") {
+		t.Fatalf("capabilities = %v, want %v", got, capability.Names(nil))
 	}
 }

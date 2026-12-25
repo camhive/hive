@@ -17,15 +17,23 @@ const Fill = 0.8
 // segment is one archive file to move.
 type segment struct {
 	rel   string // below the archive directory
+	of    footage
 	start time.Time
 	size  int64
 }
 
+// footage names the segment a file belongs to, wherever it lies.
+type footage struct {
+	camera, stream string
+	start          int64 // Unix nanoseconds
+}
+
 // listing is what the archive directory holds.
 type listing struct {
-	root     string    // where the archive really is (archive_dir with its links resolved)
-	segments []segment // the footage
-	unusual  []string  // entries that are neither directories nor regular files (links, devices): not copied, reported
+	root     string               // where the archive really is (archive_dir with its links resolved)
+	segments []segment            // the footage
+	thumbs   map[footage][]string // its thumbnails (#205), below the archive directory
+	unusual  []string             // entries that are neither directories nor regular files (links, devices), or too large for the thumbnail they are named as: not copied, reported
 }
 
 // listSegments lists the archive at its real place: archive_dir may be a
@@ -40,7 +48,7 @@ func listSegments(dir string) (listing, error) {
 	if err != nil {
 		return listing{}, err
 	}
-	l := listing{root: root}
+	l := listing{root: root, thumbs: map[footage][]string{}}
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
@@ -51,22 +59,37 @@ func listSegments(dir string) (listing, error) {
 			l.unusual = append(l.unusual, p)
 			return nil
 		}
-		seg, ok := archive.ParsePath(root, p)
-		if !ok {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		l.segments = append(l.segments, segment{rel: rel, start: seg.Start, size: info.Size()})
-		return nil
+		return l.add(p, d)
 	})
 	return l, err
+}
+
+// add takes a segment or a thumbnail; other files are neither.
+func (l *listing) add(path string, d fs.DirEntry) error {
+	rel, err := filepath.Rel(l.root, path)
+	if err != nil {
+		return err
+	}
+	t, isThumb := archive.ParseThumbnail(l.root, path)
+	seg, isSegment := archive.ParsePath(l.root, path)
+	if !isThumb && !isSegment {
+		return nil // looked at no further: the old hive may still make and remove such files
+	}
+	info, err := d.Info()
+	if err != nil {
+		return err
+	}
+	if isThumb {
+		if info.Size() > archive.MaxThumbnail+1<<10 { // more than a sealed one adds: no hive wrote it
+			l.unusual = append(l.unusual, path)
+			return nil
+		}
+		of := footage{t.Camera, t.Stream, t.Segment.UnixNano()}
+		l.thumbs[of] = append(l.thumbs[of], rel)
+		return nil
+	}
+	l.segments = append(l.segments, segment{rel: rel, of: footage{seg.Camera, seg.Stream, seg.Start.UnixNano()}, start: seg.Start, size: info.Size()})
+	return nil
 }
 
 // fit splits segs into what is copied, newest first, while the disk's used

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -8,6 +8,7 @@ import { errorMessage } from "@/lib/errors";
 import { useMe } from "@/lib/session";
 import { formatClaimCode, installCommands, RELEASES_URL, restartCommand, useHives } from "@/lib/hives";
 import { Field } from "@/components/Field";
+import { PlanLimitBox } from "@/components/PlanLimitBox";
 
 type Platform = "linux-deb" | "linux-rpm" | "windows";
 const platforms: Platform[] = ["linux-deb", "linux-rpm", "windows"];
@@ -111,30 +112,9 @@ function CodeStep({ onClaimed }: { onClaimed: (r: { hive_id: string; name: strin
       <Field label={t("hives.code")} name="code" required autoComplete="off" autoCapitalize="characters" spellCheck={false} placeholder="K7QM-3XZP" value={code} onChange={(e) => setCode(formatClaimCode(e.target.value))} hint={t("hives.codeHint")} />
       <Field label={t("hives.name")} name="name" maxLength={64} placeholder={t("hives.namePlaceholder")} value={name} onChange={(e) => setName(e.target.value)} />
       {error && <p role="alert" className="error mb-3">{error}</p>}
-      {limit && <PlanLimit />}
+      {limit && <PlanLimitBox entitlement="hives.max" titleKey="hives.limitTitle" helpKey="hives.limitHelp" />}
       <button className="btn" disabled={busy || code.length < 9}>{t("hives.claim")}</button>
     </form>
-  );
-}
-
-/** `plan_limit` from the API: show the cap and where the upgrade path lives. */
-function PlanLimit() {
-  const { t } = useTranslation();
-  const [max, setMax] = useState<number | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    api.GET("/v1/me/plan").then((r) => {
-      const ents = r.data?.entitlements as Record<string, unknown> | undefined;
-      if (!cancelled && typeof ents?.["hives.max"] === "number") setMax(ents["hives.max"] as number);
-    }).catch(() => undefined);
-    return () => { cancelled = true; };
-  }, []);
-  return (
-    <div role="alert" className="callout mb-3 text-sm" data-testid="plan-limit">
-      <p className="font-medium">{max === null ? t("hives.limitTitle") : t("hives.limitTitleN", { count: max })}</p>
-      <p className="muted mt-1">{t("hives.limitHelp")}</p>
-      <p className="mt-2"><Link to="/plan" className="link">{t("hives.limitAction")}</Link></p>
-    </div>
   );
 }
 

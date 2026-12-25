@@ -60,9 +60,25 @@ func (d *discovery) serve(ctx context.Context) {
 			continue
 		}
 		relates := textOf(msg, "MessageID")
-		_ = d.conn.SetWriteDeadline(time.Now().Add(time.Second))
-		_, _ = d.conn.WriteToUDP([]byte(d.probeMatch(relates)), from)
+		d.answer(d.probeMatch(relates), from)
 	}
+}
+
+// answer sends from the simulated camera's own address, as a real one does:
+// the Hive believes no other (ADR-0017, decision 8). A socket on the
+// multicast group has no address and would send from the one that the route to
+// the client has, so there the answer gets its own socket, unless the client
+// cannot be reached from the camera's address.
+func (d *discovery) answer(msg string, to *net.UDPAddr) {
+	if d.conn.LocalAddr().(*net.UDPAddr).IP.IsUnspecified() {
+		if own, err := net.DialUDP("udp4", &net.UDPAddr{IP: net.ParseIP(d.cfg.Host)}, to); err == nil {
+			_, _ = own.Write([]byte(msg))
+			_ = own.Close()
+			return
+		}
+	}
+	_ = d.conn.SetWriteDeadline(time.Now().Add(time.Second))
+	_, _ = d.conn.WriteToUDP([]byte(msg), to)
 }
 
 func (d *discovery) probeMatch(relatesTo string) string {

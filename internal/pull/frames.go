@@ -15,46 +15,74 @@ import (
 type FrameFunc func(at time.Time, size int, key bool)
 
 // frameReader reassembles one video media's RTP packets into access units
-// and reports their sizes. It reads NAL unit lengths and headers only.
+// and reports their sizes. Its tap copies the keyframes for the object
+// detector (ADR-0025); nothing else looks beyond NAL unit lengths and
+// headers.
 type frameReader struct {
 	decode func(*rtp.Packet) ([][]byte, error)
 	key    func([][]byte) bool
 	emit   FrameFunc
+	tap    *tap // nil: keyframes are not kept
 }
 
-// newFrameReader returns a reader for H.264 and H.265, nil for anything else.
-func newFrameReader(f format.Format, emit FrameFunc) *frameReader {
+// newFrameReader returns a reader for H.264 and H.265, nil for anything
+// else. emit and ring may be nil.
+func newFrameReader(f format.Format, emit FrameFunc, ring *Ring) *frameReader {
+	r := &frameReader{emit: emit}
 	switch f := f.(type) {
 	case *format.H264:
-		if d, err := f.CreateDecoder(); err == nil {
-			return &frameReader{decode: d.Decode, key: h264.IsRandomAccess, emit: emit}
+		d, err := f.CreateDecoder()
+		if err != nil {
+			return nil
 		}
+		r.decode, r.key = d.Decode, h264.IsRandomAccess
 	case *format.H265:
-		if d, err := f.CreateDecoder(); err == nil {
-			return &frameReader{decode: d.Decode, key: h265.IsRandomAccess, emit: emit}
+		d, err := f.CreateDecoder()
+		if err != nil {
+			return nil
 		}
+		r.decode, r.key = d.Decode, h265.IsRandomAccess
+	default:
+		return nil
 	}
-	return nil
+	if emit == nil {
+		r.emit = func(time.Time, int, bool) {}
+	}
+	if ring != nil {
+		r.tap = newTap(f, ring)
+	}
+	return r
 }
 
 // packet consumes one RTP packet; a completed access unit is reported.
 // Incomplete or damaged units are skipped: the next one starts afresh.
 func (r *frameReader) packet(pkt *rtp.Packet) {
+	if r.tap != nil {
+		r.tap.loss.arrived(pkt)
+	}
 	au, err := r.decode(pkt)
 	if err != nil {
+		if r.tap != nil {
+			r.tap.loss.failed(pkt, err)
+		}
 		return
 	}
 	size := 0
 	for _, nalu := range au {
 		size += len(nalu)
 	}
-	r.emit(time.Now(), size, r.key(au))
+	at := time.Now()
+	r.emit(at, size, r.key(au))
+	if r.tap != nil {
+		r.tap.unit(at, pkt, au)
+	}
 }
 
 // videoFrames finds the first video media among medias that can be read and
-// returns it with its reader; nil when there is none or emit is nil.
-func videoFrames(medias []*description.Media, emit FrameFunc) (*description.Media, *frameReader) {
-	if emit == nil {
+// returns it with its reader; nil when there is none or nobody asks. The ring
+// learns the codec in any case.
+func videoFrames(medias []*description.Media, emit FrameFunc, ring *Ring) (*description.Media, *frameReader) {
+	if emit == nil && ring == nil {
 		return nil, nil
 	}
 	for _, m := range medias {
@@ -62,8 +90,11 @@ func videoFrames(medias []*description.Media, emit FrameFunc) (*description.Medi
 			continue
 		}
 		for _, f := range m.Formats {
-			if r := newFrameReader(f, emit); r != nil {
+			if r := newFrameReader(f, emit, ring); r != nil {
 				return m, r
+			}
+			if ring != nil {
+				ring.restart(Other)
 			}
 		}
 	}

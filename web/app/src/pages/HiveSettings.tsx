@@ -135,7 +135,8 @@ function SettingsPage({ hive, owned }: { hive: Hive; owned: boolean }) {
       <HiveNav hive={hive} active="settings" />
       <StatusStrip items={s.strip} />
       {s.noAnswer && <p className="muted text-sm" data-testid="hive-no-answer">{t("settings.noAnswer")}</p>}
-      {s.g.access.error && <p role="alert" className="error text-sm">{errorMessage(t, s.g.access.error)}</p>}
+      {s.g.evicted && <p role="alert" className="error text-sm" data-testid="evicted">{t("live.evicted")}</p>}
+      {s.g.pageError && !s.g.evicted && <p role="alert" className="error text-sm">{errorMessage(t, s.g.pageError)}</p>}
       <div className="lg:grid lg:grid-cols-[11rem_minmax(0,1fr)] lg:gap-10">
         <nav aria-label={t("settings.index")} className="hidden lg:block">
           <ul className="sticky top-20 space-y-2 text-sm">
@@ -273,10 +274,10 @@ function RemoveRow({ hive }: { hive: Hive }) {
  */
 function HiveDeletion({ hive }: { hive: Hive }) {
   const { t } = useTranslation();
-  const { grant, access } = useGrant(hive);
+  const { grant, accessError } = useGrant(hive);
   const client = useHiveClient(hive, grant);
   const cameras = useCameras(hive, client);
-  if (access.error) return <p role="alert" className="error text-sm">{errorMessage(t, access.error)}</p>;
+  if (accessError) return <p role="alert" className="error text-sm">{errorMessage(t, accessError)}</p>;
   if (!client || !cameras.data) return <p className="muted text-sm">…</p>;
   return <DeleteRecordings client={client} cameras={cameras.data} hiveName={hive.name ?? hive.id} />;
 }

@@ -21,6 +21,10 @@ type Cameras struct {
 
 const cameraColumns = `id, name, grp, source_kind, source_addr, username, password_enc, streams_json, enabled, created_at, updated_at, record_audio, identity_json, network, retention_days, sensitivity`
 
+// cameraRow is what scan reads: the memory of Digest (ADR-0017, decision 10)
+// is not Put's to write, and the epoch it holds for only grows.
+const cameraRow = cameraColumns + `, login_epoch, digest_epoch IS login_epoch`
+
 // Put inserts or replaces a camera (idempotent on ID).
 func (r *Cameras) Put(ctx context.Context, c camera.Camera) error {
 	streams, err := json.Marshal(c.Streams)
@@ -33,7 +37,9 @@ func (r *Cameras) Put(ctx context.Context, c camera.Camera) error {
 	}
 	var pw []byte
 	if c.Credentials.Password != "" {
-		pw = r.s.seal(c.Credentials.Password)
+		if pw, err = r.s.seal(c.Credentials.Password); err != nil {
+			return err
+		}
 	}
 	_, err = r.s.db.ExecContext(ctx, `
 		INSERT INTO camera (`+cameraColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -41,10 +47,10 @@ func (r *Cameras) Put(ctx context.Context, c camera.Camera) error {
 		  name=excluded.name, grp=excluded.grp, source_kind=excluded.source_kind, source_addr=excluded.source_addr,
 		  username=excluded.username, password_enc=excluded.password_enc, streams_json=excluded.streams_json,
 		  enabled=excluded.enabled, updated_at=excluded.updated_at, record_audio=excluded.record_audio,
-		  identity_json=excluded.identity_json, network=excluded.network, retention_days=excluded.retention_days, sensitivity=excluded.sensitivity`,
+		  identity_json=excluded.identity_json, network=excluded.network, retention_days=excluded.retention_days, sensitivity=excluded.sensitivity, login_epoch=login_epoch+?`,
 		string(c.ID), c.Name, c.Group, string(c.Source.Kind), c.Source.Address, c.Credentials.Username, pw, string(streams),
 		boolInt(c.Enabled), c.CreatedAt.UTC().Format(time.RFC3339Nano), c.UpdatedAt.UTC().Format(time.RFC3339Nano), boolInt(c.RecordAudio),
-		string(identity), string(c.Network), c.Retention.Days, c.Sensitivity.String())
+		string(identity), string(c.Network), c.Retention.Days, c.Sensitivity.String(), boolInt(c.LoginEntered))
 	if err != nil {
 		return fmt.Errorf("store: put camera: %w", err)
 	}
@@ -53,7 +59,7 @@ func (r *Cameras) Put(ctx context.Context, c camera.Camera) error {
 
 // Get returns one camera or ErrNotFound.
 func (r *Cameras) Get(ctx context.Context, id camera.ID) (camera.Camera, error) {
-	row := r.s.db.QueryRowContext(ctx, `SELECT `+cameraColumns+` FROM camera WHERE id = ?`, string(id))
+	row := r.s.db.QueryRowContext(ctx, `SELECT `+cameraRow+` FROM camera WHERE id = ?`, string(id))
 	c, err := r.scan(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return camera.Camera{}, ErrNotFound
@@ -63,7 +69,7 @@ func (r *Cameras) Get(ctx context.Context, id camera.ID) (camera.Camera, error) 
 
 // List returns all cameras ordered by name.
 func (r *Cameras) List(ctx context.Context) ([]camera.Camera, error) {
-	rows, err := r.s.db.QueryContext(ctx, `SELECT `+cameraColumns+` FROM camera ORDER BY name, id`)
+	rows, err := r.s.db.QueryContext(ctx, `SELECT `+cameraRow+` FROM camera ORDER BY name, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +128,7 @@ func (r *Cameras) scan(row scanner) (camera.Camera, error) {
 		retention            sql.NullInt64
 		sensitivity          string
 	)
-	if err := row.Scan(&id, &c.Name, &c.Group, &kind, &c.Source.Address, &c.Credentials.Username, &pw, &streamsRaw, &enabled, &created, &updated, &audio, &identityRaw, &network, &retention, &sensitivity); err != nil {
+	if err := row.Scan(&id, &c.Name, &c.Group, &kind, &c.Source.Address, &c.Credentials.Username, &pw, &streamsRaw, &enabled, &created, &updated, &audio, &identityRaw, &network, &retention, &sensitivity, &c.LoginEpoch, &c.DigestLogin); err != nil {
 		return camera.Camera{}, err
 	}
 	if retention.Valid {
@@ -138,7 +144,7 @@ func (r *Cameras) scan(row scanner) (camera.Camera, error) {
 		return camera.Camera{}, fmt.Errorf("store: camera %s identity: %w", id, err)
 	}
 	c.ID, c.Source.Kind, c.Enabled, c.RecordAudio = camera.ID(id), camera.SourceKind(kind), enabled != 0, audio != 0
-	if len(pw) > 0 {
+	if len(pw) > 0 && r.s.aead != nil { // ReadOnly has no key
 		plain, err := r.s.unseal(pw)
 		if err != nil {
 			return camera.Camera{}, err
@@ -172,6 +178,13 @@ func (r *Cameras) SetIdentity(ctx context.Context, id camera.ID, identity camera
 		return err
 	}
 	_, err = r.s.db.ExecContext(ctx, `UPDATE camera SET identity_json = ?, network = ? WHERE id = ?`, string(raw), string(network), string(id))
+	return err
+}
+
+// RememberDigest stores that a camera took the owner's login of that epoch with
+// Digest (ADR-0017, decision 10). It says nothing about a later one.
+func (r *Cameras) RememberDigest(ctx context.Context, id camera.ID, epoch int) error {
+	_, err := r.s.db.ExecContext(ctx, `UPDATE camera SET digest_epoch = ?1 WHERE id = ?2 AND login_epoch = ?1`, epoch, string(id))
 	return err
 }
 

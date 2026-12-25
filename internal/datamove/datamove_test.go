@@ -485,7 +485,7 @@ func TestALinkInsideTheKeyringStopsTheMoveAndOneInTheArchiveIsReported(t *testin
 	o := h.options(to, &service{}) // the unfinished move goes on
 	o.Progress = &out
 	res, err := datamove.Move(context.Background(), o)
-	if err != nil || len(res.Unusual) != 1 || !strings.Contains(out.String(), "not copied, not files: 1") {
+	if err != nil || len(res.Unusual) != 1 || !strings.Contains(out.String(), "not copied: 1 links") {
 		t.Fatalf("a link in the archive: %+v, %v\n%s", res, err, out.String())
 	}
 }

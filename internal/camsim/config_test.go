@@ -150,6 +150,24 @@ func TestFFmpegArgsDrawAStillSceneWithACrossingObjectForMotionCameras(t *testing
 	}
 }
 
+// A camera whose moving object is a picture, so that the object detector
+// finds something in the scene (ADR-0025).
+func TestFFmpegArgsLetAPictureCrossTheScene(t *testing.T) {
+	cfg := testConfig()
+	cam := cfg.Cameras[0]
+	cam.Motion, cam.Object = 30*time.Second, "/tmp/a person.png"
+	args := strings.Join(cfg.ffmpegArgs(cam, Sub), " ")
+	for _, want := range []string{"movie=/tmp/a person.png[box]", "[bg][box]overlay=", "gte(mod(t\\,30)\\,20)", "noise=alls=20:allf=0"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("args missing %q\n%s", want, args)
+		}
+	}
+	cfg.Cameras[0].Object = "/tmp/it's,a:person.png" // it would need two levels of ffmpeg's quoting
+	if err := cfg.Validate(); err == nil {
+		t.Error("a path ffmpeg would misread is accepted")
+	}
+}
+
 func TestMotionScheduleIsStillThenMovingEachPeriod(t *testing.T) {
 	cam := Camera{Motion: 30 * time.Second}
 	for _, tc := range []struct {

@@ -84,6 +84,48 @@ func TestInstallWritesTheMountsDropIn(t *testing.T) {
 	}
 }
 
+// #204: `hive install` from an archive leaves the service's control group
+// to the hive with the drop-in the packages carry, and reloads systemd
+// only when it wrote it.
+func TestInstallWritesTheDelegateDropIn(t *testing.T) {
+	unit := filepath.Join(t.TempDir(), "camhive-hive.service")
+	var calls []string
+	systemctl := func(args ...string) error { calls = append(calls, strings.Join(args, " ")); return nil }
+	for range 2 {
+		if err := installDelegate(unit, filepath.Join(t.TempDir(), "none"), systemctl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Not the package's name: systemd would never read the package's file
+	// again, which a later install or upgrade brings.
+	got, err := os.ReadFile(filepath.Join(unit+".d", "hive-delegate.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	packaged, err := os.ReadFile(filepath.Join("..", "..", "deploy", "packaging", "delegate.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.ReplaceAll(string(packaged), "\r\n", "\n"); string(got) != want {
+		t.Fatalf("installed\n%s\nthe packages carry\n%s", got, want)
+	}
+	if !slices.Equal(calls, []string{"daemon-reload"}) {
+		t.Fatalf("systemctl calls: %q", calls)
+	}
+	if err := installDelegate(filepath.Join(unit+".d", "hive-delegate.conf", "x"), "", systemctl); err == nil {
+		t.Fatal("a drop-in that cannot be written")
+	}
+
+	// Where a package brought its own, the hive writes none.
+	other := filepath.Join(t.TempDir(), "camhive-hive.service")
+	if err := installDelegate(other, filepath.Join(unit+".d", "hive-delegate.conf"), systemctl); err != nil || len(calls) != 1 {
+		t.Fatalf("%v, systemctl calls: %q", err, calls)
+	}
+	if _, err := os.Stat(other + ".d"); err == nil {
+		t.Fatal("wrote a drop-in beside the package's")
+	}
+}
+
 // #172 review 2: the hive owns its drop-in. It writes the lines for the
 // current directories, keeps them while a disk is missing (the directory
 // then looks on the system disk), drops every line for a directory it no

@@ -9,7 +9,8 @@ import { makeRouter } from "../src/router";
 import { transport } from "../src/lib/transport";
 import { dayStart } from "../src/lib/archive";
 
-beforeEach(() => { resetCloudForTest(); localStorage.clear(); });
+// Today is a few days after the footage: the day strip ends at today and reaches back a year only.
+beforeEach(() => { resetCloudForTest(); localStorage.clear(); vi.setSystemTime(new Date(2026, 10, 20, 12, 0)); });
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const hive = { id: "hv_1", name: "Home", status: "active", online: true, claimed_at: "2026-11-09T00:00:00Z",
@@ -75,6 +76,7 @@ async function settle() {
   cleanup();
   await new Promise((r) => setTimeout(r, 30));
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 }
 
 afterEach(settle);
@@ -143,7 +145,7 @@ describe("archive on the hive page", () => {
     await user.type(minutes, "30");
     minutes.removeAttribute("max"); // browser validation would block the submit; the API answer is what we test
     await user.click(screen.getByRole("button", { name: "Start export" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Over the plan limit: exports may be up to 10 minutes.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Over the plan limit: exports may be up to 10 minutes. Shorten the clip.");
     await user.clear(minutes);
     await user.type(minutes, "5");
     await user.click(screen.getByRole("button", { name: "Start export" }));

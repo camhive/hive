@@ -2,6 +2,7 @@ package hiveapp
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"time"
 
@@ -36,7 +37,20 @@ func (a *api) cameraHealth(w http.ResponseWriter, r *http.Request) {
 	if h.Camera == "" {
 		h = health.CameraHealth{Camera: id, Streams: map[string]health.StreamHealth{}}
 	}
-	writeJSON(w, http.StatusOK, a.withCare(h))
+	writeJSON(w, http.StatusOK, a.healthView(h, claimsFrom(r)))
+}
+
+// healthView is a camera's health for the bearer of the claims, with the care
+// summary. That the camera's login travels in clear is for the owner alone.
+func (a *api) healthView(h health.CameraHealth, claims auth.Claims) health.CameraHealth {
+	if claims.Role != auth.RoleOwner {
+		h.Streams = maps.Clone(h.Streams)
+		for name, s := range h.Streams {
+			s.LoginInClear = false
+			h.Streams[name] = s
+		}
+	}
+	return a.withCare(h)
 }
 
 // healthOverview lists the health of every camera the token may view.
@@ -49,7 +63,7 @@ func (a *api) healthOverview(w http.ResponseWriter, r *http.Request) {
 	out := make([]health.CameraHealth, 0, len(all))
 	for _, h := range all {
 		if claims.Allows(h.Camera, auth.ActionLive) {
-			out = append(out, a.withCare(h))
+			out = append(out, a.healthView(h, claims))
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

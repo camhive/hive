@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -177,5 +178,33 @@ func TestLatestFollowsTheWriteOrderNotAClockSteppedBack(t *testing.T) {
 	_, _ = ev.Append(ctx, store.Event{Camera: "cam_a", Kind: "camera.online", At: t0}) // the clock stepped back
 	if e, ok, err := ev.Latest(ctx, "cam_a", "camera.online", "camera.offline"); err != nil || !ok || e.Kind != "camera.online" {
 		t.Fatalf("latest = %+v, %v, %v", e, ok, err)
+	}
+}
+
+// An Object event grows while its episode lasts (ADR-0025): its data is
+// replaced, everything else stays, and it can be asked for by its id.
+func TestAnEventIsFoundByItsIDAndItsDataReplaced(t *testing.T) {
+	ctx := context.Background()
+	ev := open(t).Events()
+	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	id, err := ev.Begin(ctx, store.Event{Camera: "cam_a", Kind: "object.person", At: at, Data: json.RawMessage(`{"confidence":0.5}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ev.SetData(ctx, id, json.RawMessage(`{"confidence":0.9}`)); err != nil {
+		t.Fatal(err)
+	}
+	e, ok, err := ev.Get(ctx, id)
+	if err != nil || !ok || e.ID != id || e.Camera != "cam_a" || e.Kind != "object.person" || !e.At.Equal(at) || !e.End.IsZero() || string(e.Data) != `{"confidence":0.9}` {
+		t.Fatalf("Get = %+v, %v, %v", e, ok, err)
+	}
+	if err := ev.End(ctx, id, at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if e, _, _ := ev.Get(ctx, id); !e.End.Equal(at.Add(time.Minute)) {
+		t.Fatalf("ended at %v", e.End)
+	}
+	if _, ok, err := ev.Get(ctx, id+1); ok || err != nil {
+		t.Fatalf("an unknown id: %v, %v", ok, err)
 	}
 }

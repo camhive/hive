@@ -20,6 +20,21 @@ function fakeRegister() {
   return { sw, register };
 }
 
+/** A service worker as the registration holds it: a state and its statechange listeners. */
+function fakeWorker() {
+  const listeners = new Set<() => void>();
+  const worker = {
+    state: "installed" as ServiceWorkerState,
+    addEventListener: (_type: "statechange", fn: () => void) => { listeners.add(fn); },
+    become(state: ServiceWorkerState) { worker.state = state; listeners.forEach((fn) => fn()); },
+  };
+  return worker;
+}
+
+function fakeRegistration(waiting: ReturnType<typeof fakeWorker> | null): ServiceWorkerRegistration {
+  return { update: vi.fn(async () => undefined), waiting } as unknown as ServiceWorkerRegistration;
+}
+
 function attached() {
   const { sw, register } = fakeRegister();
   const reload = vi.fn();
@@ -75,6 +90,82 @@ describe("service worker updates", () => {
     expect(reload).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(ACTIVATE_WITHIN_MS);
     expect(store.snapshot()).toBe("requested"); // a takeover in time leaves nothing to undo
+  });
+
+  it("reloads on the tap when nothing waits: the new version is already active", async () => {
+    // A page no service worker controls (a first visit left open) holds no version back: the new one
+    // activates as soon as it is installed, and no takeover is ever reported to this page.
+    vi.useFakeTimers();
+    const { store, sw, reload } = attached();
+    sw.opts.onRegisteredSW!("/sw.js", fakeRegistration(null));
+    sw.opts.onNeedRefresh!();
+    store.tap();
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(sw.updateSW).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(ACTIVATE_WITHIN_MS);
+    expect(store.snapshot()).toBe("requested"); // no offer comes back
+  });
+
+  it("reloads a page no worker controls once the waiting version is active", () => {
+    // After a forced reload the page runs without a worker while the old one still holds the new one back.
+    vi.stubGlobal("navigator", { ...navigator, serviceWorker: { controller: null } });
+    const { store, sw, reload } = attached();
+    const waiting = fakeWorker();
+    sw.opts.onRegisteredSW!("/sw.js", fakeRegistration(waiting));
+    sw.opts.onNeedRefresh!();
+    store.tap();
+    expect(sw.updateSW).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
+    waiting.become("activating");
+    expect(reload).not.toHaveBeenCalled();
+    waiting.become("activated");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reload when the waiting version becomes active after the offer came back", async () => {
+    // The tap is 30 seconds old and the user may be watching again: only a new tap reloads.
+    vi.useFakeTimers();
+    vi.stubGlobal("navigator", { ...navigator, serviceWorker: { controller: null } });
+    const { store, sw, reload } = attached();
+    const waiting = fakeWorker();
+    sw.opts.onRegisteredSW!("/sw.js", fakeRegistration(waiting));
+    sw.opts.onNeedRefresh!();
+    store.tap();
+    await vi.advanceTimersByTimeAsync(ACTIVATE_WITHIN_MS);
+    expect(store.snapshot()).toBe("waiting");
+    waiting.become("activated");
+    expect(reload).not.toHaveBeenCalled();
+    expect(store.snapshot()).toBe("ready");
+    store.tap();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads once, however many signs of the takeover arrive", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("navigator", { ...navigator, serviceWorker: { controller: null } });
+    const { store, sw, reload } = attached();
+    const waiting = fakeWorker();
+    sw.opts.onRegisteredSW!("/sw.js", fakeRegistration(waiting));
+    sw.opts.onNeedRefresh!();
+    store.tap();
+    await vi.advanceTimersByTimeAsync(ACTIVATE_WITHIN_MS);
+    store.tap(); // a second tap watches the same worker again
+    waiting.become("activated");
+    sw.opts.onNeedReload!();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a controlled page to the takeover, so it reloads once", () => {
+    vi.stubGlobal("navigator", { ...navigator, serviceWorker: { controller: {} } });
+    const { store, sw, reload } = attached();
+    const waiting = fakeWorker();
+    sw.opts.onRegisteredSW!("/sw.js", fakeRegistration(waiting));
+    sw.opts.onNeedRefresh!();
+    store.tap();
+    expect(sw.updateSW).toHaveBeenCalledTimes(1);
+    sw.opts.onNeedReload!();
+    waiting.become("activated");
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("does not ask while the app is in the background, and asks when it comes back", async () => {

@@ -9,7 +9,16 @@ package capability
 type Capability struct {
 	Name      string
 	Endpoints []string
+	// Conditional is one that the software serves only with something this
+	// Hive may lack (ADR-0025 decision 4); a running Hive says whether it
+	// holds (Names).
+	Conditional bool
 }
+
+// AnalyticsObjects is object detection: the object.* kinds among a Camera's
+// Events and their thumbnails. It holds while the Hive has a detector that
+// passed its start.
+const AnalyticsObjects = "analytics.objects"
 
 // The list, sorted by name.
 //
@@ -18,8 +27,9 @@ type Capability struct {
 // are there (a camera's identity and network; motion events with an end).
 // The endpoint test only proves those endpoints exist.
 var all = []Capability{
-	{Name: "archive.autolock", Endpoints: []string{"PATCH /v0/archive/encryption/autolock", "POST /v0/archive/encryption/presence"}}, // #147, ADR-0019 addendum
-	{Name: "archive.delete", Endpoints: []string{"POST /v0/archive/deletions"}},                                                      // ADR-0016
+	{Name: AnalyticsObjects, Endpoints: []string{"GET /v0/cameras/{id}/events", "GET /v0/cameras/{id}/events/{event}/thumbnail"}, Conditional: true}, // #214, ADR-0025
+	{Name: "archive.autolock", Endpoints: []string{"PATCH /v0/archive/encryption/autolock", "POST /v0/archive/encryption/presence"}},                 // #147, ADR-0019 addendum
+	{Name: "archive.delete", Endpoints: []string{"POST /v0/archive/deletions"}},                                                                      // ADR-0016
 	{Name: "archive.encryption", Endpoints: []string{ // ADR-0019
 		"GET /v0/archive/encryption", "POST /v0/archive/encryption", "POST /v0/archive/encryption/unlock",
 		"POST /v0/archive/encryption/lock", "POST /v0/archive/encryption/passphrase", "GET /v0/archive/encryption/key-file",
@@ -39,11 +49,14 @@ var all = []Capability{
 // All returns the list with its endpoints.
 func All() []Capability { return all }
 
-// Names returns the capability names this build serves, sorted.
-func Names() []string {
-	out := make([]string, len(all))
-	for i, c := range all {
-		out[i] = c.Name
+// Names returns the capability names a Hive declares, sorted: all but the
+// conditional ones for which holds is false; nil holds for none.
+func Names(holds func(name string) bool) []string {
+	out := make([]string, 0, len(all))
+	for _, c := range all {
+		if !c.Conditional || holds != nil && holds(c.Name) {
+			out = append(out, c.Name)
+		}
 	}
 	return out
 }

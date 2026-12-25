@@ -50,6 +50,21 @@ type Camera struct {
 	// that an object crosses in the last third of every Motion period, and
 	// the ONVIF mock reports motion on the same schedule (ADR-0020).
 	Motion time.Duration
+	// Object, when set, is a picture file that crosses the Motion scene in
+	// place of the light box, in its own size on both streams (ADR-0025).
+	Object string
+	// KeyframeEvery is the interval of its keyframes; default 2 s. A long one
+	// is what cameras with a "smart codec" send.
+	KeyframeEvery time.Duration
+	// IntraRefresh sends keyframes for its first 30 s only, as a camera sends
+	// one to a new viewer, and none afterwards: every picture renews a strip of
+	// the scene instead (recovery points, no IDR).
+	IntraRefresh bool
+	// Snapshot offers the current main picture as a JPEG (GetSnapshotUri).
+	Snapshot bool
+	// StreamMovedTo, when set, is where the camera refers a client to that asks
+	// for the path "<name>/moved": an RTSP redirect, after the login.
+	StreamMovedTo string
 }
 
 // Moving reports whether the object crosses the scene `since` after the
@@ -71,17 +86,29 @@ const (
 	Quirky Profile = "quirky"
 )
 
+// Redirect makes the SOAP services answer with a redirect.
+type Redirect struct {
+	Path   string // of the services that do, with what is below it: "/onvif/" is all of them
+	To     string // Location; "": no redirect
+	Status int
+}
+
 // Config describes a simulator instance.
 type Config struct {
 	Profile      Profile
 	Username     string // when set, ONVIF requires a WS-UsernameToken digest
 	Password     string
+	RTSPLogin    bool          // the streams want Username and Password too, with Digest
+	RTSPBasic    bool          // with RTSPLogin: the streams offer Basic alone, as some cheap cameras do
 	quirkDelay   time.Duration // response delay for Quirky; default 300ms
 	Host         string        // advertised host for RTSP and ONVIF URLs
 	RTSPPort     int
 	APIPort      int // MediaMTX control API (bound to Host)
 	ONVIFPort    int
 	Cameras      []Camera
+	SnapshotURI  string   // what GetSnapshotUri answers instead of the simulator's own URL, for tests of its use
+	Redirect     Redirect // a camera that refers clients elsewhere, for tests of what they follow
+	pictures     func(Camera) ([]byte, error)
 	NoEvents     bool          // no ONVIF event service, as on cameras without one
 	ClockOffset  time.Duration // GetSystemDateAndTime answers the time this far off (camera care, #163)
 	WorkDir      string        // generated config and logs; temp dir when empty
@@ -99,18 +126,41 @@ func (c *Config) Validate() error {
 	if c.Profile != "" && c.Profile != Normal && c.Profile != Quirky {
 		return fmt.Errorf("camsim: unknown profile %q", c.Profile)
 	}
+	if err := c.validateLogin(); err != nil {
+		return err
+	}
 	seen := make(map[string]bool, len(c.Cameras))
 	for _, cam := range c.Cameras {
-		if !nameRE.MatchString(cam.Name) {
-			return fmt.Errorf("camsim: camera name %q must match %s", cam.Name, nameRE)
+		if err := cam.validate(); err != nil {
+			return err
 		}
 		if seen[cam.Name] {
 			return fmt.Errorf("camsim: duplicate camera name %q", cam.Name)
 		}
 		seen[cam.Name] = true
-		if cam.Codec != H264 && cam.Codec != H265 {
-			return fmt.Errorf("camsim: camera %q: unsupported codec %q", cam.Name, cam.Codec)
-		}
+	}
+	return nil
+}
+
+func (c Camera) validate() error {
+	if !nameRE.MatchString(c.Name) {
+		return fmt.Errorf("camsim: camera name %q must match %s", c.Name, nameRE)
+	}
+	if c.Codec != H264 && c.Codec != H265 {
+		return fmt.Errorf("camsim: camera %q: unsupported codec %q", c.Name, c.Codec)
+	}
+	if strings.ContainsAny(c.Object, `'\,:;[]`) {
+		return fmt.Errorf("camsim: camera %q: ffmpeg would misread the path %q", c.Name, c.Object)
+	}
+	return nil
+}
+
+func (c *Config) validateLogin() error {
+	if c.RTSPLogin && c.Username == "" {
+		return errors.New("camsim: a login for the streams needs a username")
+	}
+	if c.RTSPBasic && !c.RTSPLogin {
+		return errors.New("camsim: Basic for the streams needs a login for them")
 	}
 	return nil
 }
@@ -199,12 +249,26 @@ func (c *Config) mediamtxYAML() string {
 	fmt.Fprintf(&b, "logLevel: warn\napi: yes\napiAddress: %s:%d\n", c.Host, c.APIPort)
 	fmt.Fprintf(&b, "rtsp: yes\nrtspAddress: :%d\nrtspTransports: [tcp]\n", c.RTSPPort)
 	b.WriteString("rtmp: no\nhls: no\nwebrtc: no\nsrt: no\nmoq: no\nmetrics: no\npprof: no\nplayback: no\n")
+	if c.RTSPLogin {
+		// The publishers and the simulator come from this computer, without one.
+		scheme := "digest"
+		if c.RTSPBasic {
+			scheme = "basic"
+		}
+		fmt.Fprintf(&b, "rtspAuthMethods: [%s]\nauthMethod: internal\nauthInternalUsers:\n", scheme)
+		b.WriteString("  - user: any\n    pass: \"\"\n    ips: [127.0.0.1, \"::1\"]\n    permissions:\n      - action: publish\n      - action: api\n")
+		fmt.Fprintf(&b, "  - user: %q\n    pass: %q\n    permissions:\n      - action: read\n", c.Username, c.Password)
+	}
 	b.WriteString("paths:\n")
 	for _, cam := range c.Cameras {
 		for _, s := range []Stream{Main, Sub} {
 			fmt.Fprintf(&b, "  %s:\n    overridePublisher: yes\n", cam.StreamPath(s))
 		}
+		if cam.StreamMovedTo != "" {
+			fmt.Fprintf(&b, "  %s/moved:\n    source: redirect\n    sourceRedirect: %q\n", cam.Name, cam.StreamMovedTo)
+		}
 	}
+	b.WriteString("  all_others:\n") // a path there is not is 404, as at a camera; without this, 400
 	return b.String()
 }
 
@@ -224,18 +288,40 @@ func (c *Config) ffmpegArgs(cam Camera, s Stream) []string {
 	}
 	args = append(args, cam.videoEncoder()...)
 	args = append(args, audio...)
-	return append(args, "-f", "rtsp", "-rtsp_transport", "tcp", c.RTSPURL(cam, s))
+	args = append(args, "-f", "rtsp", "-rtsp_transport", "tcp", c.RTSPURL(cam, s))
+	if cam.Snapshot && s == Main {
+		args = append(args, "-map", "0:v", "-an", "-r", "5", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p",
+			"-f", "image2", "-update", "1", "-atomic_writing", "1", "-y", cam.pictureFile())
+	}
+	return args
 }
 
+// pictureFile is the camera's current picture in the simulator's directory.
+func (cam Camera) pictureFile() string { return cam.Name + ".jpg" }
+
 // videoEncoder is how every stream is encoded: the camera's codec, fast,
-// no B-frames, a keyframe every 2 seconds.
+// no B-frames, a keyframe every KeyframeEvery or, with IntraRefresh, the
+// whole picture renewed in that time without one.
 func (cam Camera) videoEncoder() []string {
-	enc := "libx264"
+	enc := "x264"
 	if cam.Codec == H265 {
-		enc = "libx265"
+		enc = "x265"
 	}
-	return []string{"-c:v", enc, "-preset", "ultrafast", "-tune", "zerolatency",
-		"-g", itoa(cam.FPS * 2), "-pix_fmt", "yuv420p"}
+	args := []string{"-c:v", "lib" + enc, "-preset", "ultrafast", "-tune", "zerolatency",
+		"-g", itoa(int(float64(cam.FPS) * cam.keyframeEvery().Seconds())), "-pix_fmt", "yuv420p"}
+	if cam.IntraRefresh {
+		args = append(args, "-"+enc+"-params", "intra-refresh=1", "-force_key_frames", "expr:lt(t,30)*gte(t,n_forced*2)")
+	}
+	return args
+}
+
+// keyframeEvery is KeyframeEvery with its default, for a Camera that no
+// Config completed (ClipArgs).
+func (cam Camera) keyframeEvery() time.Duration {
+	if cam.KeyframeEvery <= 0 {
+		return 2 * time.Second
+	}
+	return cam.KeyframeEvery
 }
 
 // ClipArgs builds the ffmpeg command line that encodes d of the stream's
@@ -262,19 +348,23 @@ func (cam Camera) ClipArgs(s Stream, kbps int, d time.Duration, out string) []st
 // scene is the lavfi source of a stream. testsrc2 is a moving pattern with a
 // frame counter; no fonts needed, so it behaves the same on Linux and Windows
 // builds of ffmpeg. A motion camera instead shows a still, textured scene
-// with a little sensor noise, crossed by a light box on its Moving schedule.
+// with a little sensor noise, crossed by a light box or a picture on its Moving
+// schedule.
 func (cam Camera) scene(res Resolution) string {
 	if cam.Motion <= 0 {
 		return fmt.Sprintf("testsrc2=size=%dx%d:rate=%d", res.Width, res.Height, cam.FPS)
 	}
 	period := int(cam.Motion.Seconds())
-	boxW, boxH := res.Width/10, res.Height/4
-	speed := float64(res.Width+boxW) / (cam.Motion.Seconds() / 3) // one crossing per moving third
+	box := fmt.Sprintf("color=c=0xe0e0e0:size=%dx%d:rate=%d", res.Width/10, res.Height/4, cam.FPS)
+	if cam.Object != "" {
+		box = "movie=" + cam.Object
+	}
+	third := cam.Motion.Seconds() / 3 // one crossing per moving third
 	return fmt.Sprintf("color=c=0x606060:size=%dx%d:rate=%d,format=yuv420p,noise=alls=20:allf=0,noise=alls=2:allf=t[bg];"+
-		"color=c=0xe0e0e0:size=%dx%d:rate=%d[box];"+
-		"[bg][box]overlay=x='if(gte(mod(t\\,%d)\\,%d)\\,(mod(t\\,%d)-%d)*%.1f-%d\\,-%d)':y=%d",
-		res.Width, res.Height, cam.FPS, boxW, boxH, cam.FPS,
-		period, period*2/3, period, period*2/3, speed, boxW, boxW, res.Height/3)
+		"%s[box];"+
+		"[bg][box]overlay=x='if(gte(mod(t\\,%d)\\,%d)\\,(mod(t\\,%d)-%d)*(W+w)/%.1f-w\\,-w)':y='min(H/3\\,H-h)'",
+		res.Width, res.Height, cam.FPS, box,
+		period, period*2/3, period, period*2/3, third)
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }

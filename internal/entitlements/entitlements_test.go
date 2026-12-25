@@ -3,6 +3,7 @@ package entitlements_test
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -40,25 +41,39 @@ func TestRegistryAndSeedPlansAreConsistent(t *testing.T) {
 			t.Fatalf("plan %s must set every key (%d of %d)", p.ID, len(p.Entitlements), len(reg))
 		}
 	}
-	for _, a := range ent.AddOns() {
-		if err := a.Entitlements.Validate(); err != nil {
-			t.Fatalf("add-on %s: %v", a.ID, err)
-		}
-	}
-	free, _ := ent.PlanByID(ent.PlanFree)
-	plus, _ := ent.PlanByID(ent.PlanPlus)
-	pro, _ := ent.PlanByID(ent.PlanPro)
 	if _, ok := ent.PlanByID("gold"); ok {
 		t.Fatal("unknown plan")
 	}
-	// Tiers only go up.
-	for _, k := range []ent.Key{ent.HivesMax, ent.SharesMax, ent.SessionsConcurrent} {
-		if free.Entitlements.Int(k) >= plus.Entitlements.Int(k) || plus.Entitlements.Int(k) >= pro.Entitlements.Int(k) {
-			t.Fatalf("%s must increase across tiers", k)
-		}
+}
+
+// ADR-0028, decision 3 (the table) and decision 2 (what the hive computes is
+// free at its highest value): what a new account gets, value by value.
+func TestSeedsAreTheTableOfADR0028(t *testing.T) {
+	type row struct{ free, supporter ent.Value }
+	table := map[ent.Key]row{
+		ent.HivesMax:            {ent.I(3), ent.I(10)},
+		ent.MembersMax:          {ent.I(4), ent.I(14)},
+		ent.SharesMax:           {ent.I(5), ent.I(15)},
+		ent.SessionsConcurrent:  {ent.I(4), ent.I(10)},
+		ent.RemoteQuality:       {ent.S("full"), ent.S("full")},
+		ent.ExportRemotePerDay:  {ent.I(ent.Unlimited), ent.I(ent.Unlimited)},
+		ent.ExportMaxMinutes:    {ent.I(60), ent.I(ent.Unlimited)},
+		ent.ExportAPI:           {ent.B(false), ent.B(true)},
+		ent.NotifyDevices:       {ent.I(5), ent.I(20)},
+		ent.UpdatesEarlyAccess:  {ent.B(false), ent.B(true)},
+		ent.AnalyticsLevel:      {ent.S("full"), ent.S("full")},
+		ent.NotifyChannels:      {ent.S("all"), ent.S("all")},
+		ent.PTZEnabled:          {ent.B(true), ent.B(true)},
+		ent.RetentionDaysMax:    {ent.I(ent.Unlimited), ent.I(ent.Unlimited)},
+		ent.RemoteAccessEnabled: {ent.B(true), ent.B(true)},
 	}
-	if free.Entitlements.Str(ent.RemoteQuality) != "sub" || !plus.Entitlements.AtLeast(ent.RemoteQuality, "full") {
-		t.Fatal("remote quality tiers")
+	free, supporter := ent.Set{}, ent.Set{}
+	for k, r := range table {
+		free[k], supporter[k] = r.free, r.supporter
+	}
+	want := []ent.Plan{{ID: "free", Name: "Free", Entitlements: free}, {ID: "supporter", Name: "Supporter", Entitlements: supporter}}
+	if got := ent.Plans(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("seeds = %v\nwant    %v", got, want)
 	}
 }
 
@@ -82,12 +97,13 @@ func TestValidateRejectsBadInput(t *testing.T) {
 
 func TestResolveDefaultsPlanAddOnsAndPromos(t *testing.T) {
 	free, _ := ent.PlanByID(ent.PlanFree)
-	pro, _ := ent.PlanByID(ent.PlanPro)
+	supporter, _ := ent.PlanByID(ent.PlanSupporter)
 	extra := ent.AddOn{ID: "hive.extra", Entitlements: ent.Set{ent.HivesMax: ent.I(1)}}
+	sub := ent.Plan{ID: "sub", Entitlements: ent.Set{ent.RemoteQuality: ent.S("sub"), ent.SessionsConcurrent: ent.I(2), ent.ExportRemotePerDay: ent.I(5)}}
 	quality := ent.AddOn{ID: "quality", Entitlements: ent.Set{ent.RemoteQuality: ent.S("full")}}
 	lower := ent.AddOn{ID: "weird", Entitlements: ent.Set{ent.RemoteQuality: ent.S("sub"), ent.PTZEnabled: ent.B(false), ent.SessionsConcurrent: ent.I(0)}}
 	unlimited := ent.AddOn{ID: "unl", Entitlements: ent.Set{ent.ExportRemotePerDay: ent.I(ent.Unlimited)}}
-	promo := ent.Promo{ID: "launch", Entitlements: ent.Set{ent.SharesMax: ent.I(3), ent.AnalyticsLevel: ent.S("objects")}, ValidFrom: t0.Add(-time.Hour), ValidUntil: t0.Add(time.Hour)}
+	promo := ent.Promo{ID: "launch", Entitlements: ent.Set{ent.SharesMax: ent.I(3), ent.ExportMaxMinutes: ent.I(ent.Unlimited)}, ValidFrom: t0.Add(-time.Hour), ValidUntil: t0.Add(time.Hour)}
 	expired := ent.Promo{ID: "old", Entitlements: ent.Set{ent.SharesMax: ent.I(100)}, ValidFrom: t0.Add(-48 * time.Hour), ValidUntil: t0.Add(-24 * time.Hour)}
 	future := ent.Promo{ID: "soon", Entitlements: ent.Set{ent.SharesMax: ent.I(100)}, ValidFrom: t0.Add(24 * time.Hour)}
 	forever := ent.Promo{ID: "forever", Entitlements: ent.Set{ent.UpdatesEarlyAccess: ent.B(true)}, ValidFrom: t0.Add(-time.Hour)}
@@ -101,18 +117,18 @@ func TestResolveDefaultsPlanAddOnsAndPromos(t *testing.T) {
 	}{
 		{"empty plan gets defaults", ent.Plan{ID: "none"}, nil, nil,
 			map[ent.Key]ent.Value{ent.HivesMax: ent.I(1), ent.SessionsConcurrent: ent.I(1), ent.RemoteQuality: ent.S("sub"), ent.PTZEnabled: ent.B(true)}},
-		{"plan values win over defaults", pro, nil, nil,
+		{"plan values win over defaults", supporter, nil, nil,
 			map[ent.Key]ent.Value{ent.HivesMax: ent.I(10), ent.AnalyticsLevel: ent.S("full"), ent.ExportAPI: ent.B(true)}},
-		{"add-ons add by quantity", pro, []ent.AddOnGrant{{AddOn: extra, Quantity: 3}}, nil,
+		{"add-ons add by quantity", supporter, []ent.AddOnGrant{{AddOn: extra, Quantity: 3}}, nil,
 			map[ent.Key]ent.Value{ent.HivesMax: ent.I(13)}},
-		{"conflicting add-ons resolve upward, never lower", free, []ent.AddOnGrant{{AddOn: quality, Quantity: 1}, {AddOn: lower, Quantity: 1}}, nil,
+		{"conflicting add-ons resolve upward, never lower", sub, []ent.AddOnGrant{{AddOn: quality, Quantity: 1}, {AddOn: lower, Quantity: 1}}, nil,
 			map[ent.Key]ent.Value{ent.RemoteQuality: ent.S("full"), ent.PTZEnabled: ent.B(true), ent.SessionsConcurrent: ent.I(2)}},
-		{"unlimited absorbs additions", free, []ent.AddOnGrant{{AddOn: unlimited, Quantity: 1}, {AddOn: ent.AddOn{Entitlements: ent.Set{ent.ExportRemotePerDay: ent.I(2)}}, Quantity: 1}}, nil,
+		{"unlimited absorbs additions", sub, []ent.AddOnGrant{{AddOn: unlimited, Quantity: 1}, {AddOn: ent.AddOn{Entitlements: ent.Set{ent.ExportRemotePerDay: ent.I(2)}}, Quantity: 1}}, nil,
 			map[ent.Key]ent.Value{ent.ExportRemotePerDay: ent.I(ent.Unlimited)}},
 		{"active promo applies, expired and future do not", free, nil, []ent.Promo{promo, expired, future, forever},
-			map[ent.Key]ent.Value{ent.SharesMax: ent.I(5), ent.AnalyticsLevel: ent.S("objects"), ent.UpdatesEarlyAccess: ent.B(true)}},
+			map[ent.Key]ent.Value{ent.SharesMax: ent.I(8), ent.ExportMaxMinutes: ent.I(ent.Unlimited), ent.UpdatesEarlyAccess: ent.B(true)}},
 		{"zero quantity add-on is a no-op", free, []ent.AddOnGrant{{AddOn: extra, Quantity: 0}}, nil,
-			map[ent.Key]ent.Value{ent.HivesMax: ent.I(1)}},
+			map[ent.Key]ent.Value{ent.HivesMax: ent.I(3)}},
 		{"unknown keys in plan or add-on are ignored", ent.Plan{Entitlements: ent.Set{"bogus": ent.I(9)}}, []ent.AddOnGrant{{AddOn: ent.AddOn{Entitlements: ent.Set{"bogus": ent.I(9)}}, Quantity: 1}}, nil,
 			map[ent.Key]ent.Value{ent.HivesMax: ent.I(1)}},
 	}
@@ -138,8 +154,9 @@ func TestResolveDefaultsPlanAddOnsAndPromos(t *testing.T) {
 }
 
 func TestAccessorsAllowsAtLeastAndJSON(t *testing.T) {
-	plus, _ := ent.PlanByID(ent.PlanPlus)
-	s := ent.Resolve(plus, nil, nil, t0)
+	free, _ := ent.PlanByID(ent.PlanFree)
+	s := ent.Resolve(free, nil, nil, t0)
+	s[ent.AnalyticsLevel] = ent.S("objects")
 	if !s.Allows(ent.SessionsConcurrent, 4) || s.Allows(ent.SessionsConcurrent, 5) || !s.Allows(ent.ExportRemotePerDay, 1_000_000) {
 		t.Fatal("Allows")
 	}

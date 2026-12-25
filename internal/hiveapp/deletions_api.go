@@ -75,6 +75,9 @@ func (a *api) deleteRecordings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !in.DryRun {
+		if plan.ThumbnailsLeft > 0 {
+			a.d.Logger.Warn("footage deleted, but thumbnails of it stay until a later sweep", "segments", plan.ThumbnailsLeft)
+		}
 		a.recordDeletion(r, sc, plan)
 	}
 	writeJSON(w, http.StatusOK, toDeletionView(plan))
@@ -115,6 +118,9 @@ func (a *api) recordDeletion(r *http.Request, sc retention.Scope, plan retention
 		"exports": plan.Exports.Jobs, "export_bytes": plan.Exports.Bytes}
 	if !sc.From.IsZero() {
 		details["from"] = sc.From.UTC()
+	}
+	if plan.ThumbnailsLeft > 0 {
+		details["segments_with_thumbnails_left"] = plan.ThumbnailsLeft
 	}
 	a.record(r, "archive.delete", target, details)
 }

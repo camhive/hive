@@ -7,7 +7,24 @@ Camhive binaries include the open-source components below, each under its own li
 | Component | Licence | Source |
 |---|---|---|
 | MediaMTX 1.21.3 | MIT | https://github.com/bluenviron/mediamtx |
+| FFmpeg 9.1, libavcodec and libavutil with the H.264 and H.265 decoders only, changed by detect/patches (in camhive-detect) | LGPL-2.1-or-later | https://ffmpeg.org |
+| ncnn 20261020 (in camhive-detect) | BSD-3-Clause, parts Zlib and BSD-2-Clause | https://github.com/Tencent/ncnn |
+| libjpeg-turbo 3.2.2 (in camhive-detect) | IJG, BSD-3-Clause and Zlib | https://github.com/libjpeg-turbo/libjpeg-turbo |
+| NanoDet-Plus-m, 320 px, model weights (next to camhive-detect), converted from the authors' ONNX file for ncnn | Apache-2.0 | https://github.com/RangiLyu/nanodet |
+| libstdc++ and libgcc of GCC 10 (in camhive-detect) | GPL-3.0 with the GCC Runtime Library Exception | https://gcc.gnu.org |
 | coturn (docker image, cloud only) | BSD-3-Clause | https://github.com/coturn/coturn |
+
+`camhive-detect` is in the Linux bundles and packages of releases with person detection; the licence texts of its parts are beside it as `LICENSE.<part>`.
+
+It uses FFmpeg, which is covered by the GNU Lesser General Public License, version 2.1 or later (`LICENSE.ffmpeg`). FFmpeg is linked statically and built without its GPL and non-free parts, with these options and the compiler's (`detect/libs.sh` has the whole line):
+
+```text
+--disable-everything --disable-autodetect --disable-network --disable-programs --disable-doc --disable-debug --disable-avdevice --disable-avformat --disable-avfilter --disable-swscale --disable-swresample --disable-pthreads --disable-iamf --enable-pic --enable-static --disable-shared --enable-decoder=h264,hevc
+```
+
+FFmpeg's source for this version is `ffmpeg-9.1.tar.xz`, attached to the release of the same number as `hive version` prints, on https://github.com/camhive/hive/releases. The archives, the packages and the bundles of automatic updates come from that release too. The changes to it (`detect/patches`), the source of camhive-detect and the build are in `detect/` of the source of that release: anyone can change FFmpeg and link camhive-detect anew (`tools/fetch-detect.sh`, then `tools/build-detect.sh`).
+
+camhive-detect is based in part on the work of the Independent JPEG Group.
 
 ## Go modules
 
@@ -15,6 +32,8 @@ Camhive binaries include the open-source components below, each under its own li
 |---|---|---|
 | aidanwoods.dev/go-paseto | MIT | https://github.com/aidantwoods/go-paseto/blob/v1.6.0/LICENCE.md |
 | aidanwoods.dev/go-result | MIT | https://github.com/aidantwoods/go-result/blob/v0.3.1/LICENSE.md |
+| filippo.io/age | BSD-3-Clause | https://github.com/FiloSottile/age/blob/v1.3.2/LICENSE |
+| filippo.io/hpke | BSD-3-Clause | https://github.com/FiloSottile/hpke/blob/v0.4.0/LICENSE |
 | github.com/abema/go-mp4 | MIT | https://github.com/abema/go-mp4/blob/v1.7.3/LICENSE |
 | github.com/bluenviron/gortsplib/v5 | MIT | https://github.com/bluenviron/gortsplib/blob/v5.6.7/LICENSE |
 | github.com/bluenviron/mediacommon/v2 | MIT | https://github.com/bluenviron/mediacommon/blob/v2.9.6/LICENSE |

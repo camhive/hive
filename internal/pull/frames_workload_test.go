@@ -1,6 +1,7 @@
 package pull
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ func TestFrameSecondIsOneSecondOfSubStream(t *testing.T) {
 		if key {
 			keys++
 		}
-	})
+	}, nil)
 	for _, p := range subStreamSecond() {
 		r.packet(p)
 	}
@@ -25,4 +26,41 @@ func TestFrameSecondIsOneSecondOfSubStream(t *testing.T) {
 		t.Fatalf("%d frames, %d keyframes, sizes %v", len(sizes), keys, sizes)
 	}
 	FrameSecond()() // runs without a reader to report to
+}
+
+// The workload includes the keyframe tap (ADR-0025): every second after the
+// first leaves its keyframe in the ring, though the packets repeat.
+func TestFrameSecondKeepsItsKeyframe(t *testing.T) {
+	second, ring := framesOf(subStreamSecond())
+	for range 5 {
+		second()
+	}
+	if ring.count != 4 || len(ring.frames[0].Data) < 20_000 {
+		t.Fatalf("%d keyframes kept in 5 s", ring.count)
+	}
+}
+
+// What the ring drops is released: over half an hour of video, 40 MB of
+// keyframes, leaves no more on the heap than the ring's few.
+func TestKeyframesDoNotPileUpOnTheHeap(t *testing.T) {
+	second, ring := framesOf(subStreamSecond())
+	heap := func() uint64 {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	second()
+	before := heap()
+	for range 2000 {
+		second()
+	}
+	after := heap()
+	if ring.count != 2000 {
+		t.Fatalf("%d keyframes kept, want 2000", ring.count)
+	}
+	if after > before+keepBytes {
+		t.Fatalf("the heap grew from %d to %d bytes", before, after)
+	}
+	runtime.KeepAlive(second)
 }

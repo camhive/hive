@@ -4,6 +4,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { fileURLToPath } from "node:url";
+import { checkSupportUrl } from "./src/lib/support";
 
 // Dev: the API runs on :8080 (`go run ./cmd/cloud api`); same-origin proxy
 // keeps the session cookie simple. Production: Caddy serves dist/ at
@@ -12,6 +13,7 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    { name: "support-url", configResolved: (c) => void checkSupportUrl(c.env.VITE_SUPPORT_URL as string | undefined) },
     // PWA (#56): app shell only. Video, hive and cloud API answers are never cached.
     // prompt: a new version waits until the user taps Update (#70, src/lib/swUpdate.ts),
     // so no reload cuts a playing stream.

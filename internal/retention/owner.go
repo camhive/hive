@@ -58,6 +58,9 @@ type CameraPlan struct {
 type Plan struct {
 	Cameras []CameraPlan
 	Exports export.Pruned
+	// ThumbnailsLeft counts the segments deleted of which a thumbnail could
+	// not be deleted yet; later sweeps take it. Always 0 in a dry run.
+	ThumbnailsLeft int
 }
 
 // Delete removes the footage in scope, or with dryRun only reports what it
@@ -85,7 +88,8 @@ func (s *Sweeper) Delete(ctx context.Context, sc Scope, dryRun bool) (Plan, erro
 	if dryRun {
 		return plan, nil
 	}
-	return plan, s.deleteNow(ctx, sc, hit)
+	plan.ThumbnailsLeft, err = s.deleteNow(ctx, sc, hit)
+	return plan, err
 }
 
 // scoped is a segment in a deletion's scope and whether it is still written.
@@ -138,8 +142,9 @@ func summarize(hit []scoped) []CameraPlan {
 }
 
 // deleteNow removes what is not being written and records the rest, one
-// pending deletion per camera that still has some.
-func (s *Sweeper) deleteNow(ctx context.Context, sc Scope, hit []scoped) error {
+// pending deletion per camera that still has some. It returns how many of
+// the segments removed left a thumbnail behind.
+func (s *Sweeper) deleteNow(ctx context.Context, sc Scope, hit []scoped) (int, error) {
 	waiting := map[string]bool{}
 	var rep Report
 	for _, h := range hit {
@@ -148,7 +153,7 @@ func (s *Sweeper) deleteNow(ctx context.Context, sc Scope, hit []scoped) error {
 			continue
 		}
 		if err := s.remove(ctx, h.seg, reasonOwner, &rep); err != nil {
-			return err
+			return rep.Thumbnails, err
 		}
 	}
 	cams := make([]string, 0, len(waiting))
@@ -158,10 +163,10 @@ func (s *Sweeper) deleteNow(ctx context.Context, sc Scope, hit []scoped) error {
 	slices.Sort(cams)
 	for _, cam := range cams {
 		if err := s.repo.AddPending(ctx, store.PendingDeletion{Camera: cam, From: sc.From, To: sc.To, CreatedAt: s.opts.Now().UTC()}); err != nil {
-			return err
+			return rep.Thumbnails, err
 		}
 	}
-	return nil
+	return rep.Thumbnails, nil
 }
 
 // finishPending carries out waiting owner deletions whose files are closed

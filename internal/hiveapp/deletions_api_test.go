@@ -73,6 +73,27 @@ func TestOwnerPreviewsThenDeletesRecordingsAndTheDeletionIsAudited(t *testing.T)
 	}
 }
 
+// ADR-0016: footage that is gone is in the audit, also when a thumbnail of
+// it could not be deleted yet; the entry says so only then.
+func TestADeletionThatLeavesAThumbnailIsAuditedWithTheCount(t *testing.T) {
+	for left, want := range map[int]any{0: nil, 2: 2.0} {
+		d := &deleterFake{plan: retention.Plan{Cameras: []retention.CameraPlan{{Camera: "cam_1", Segments: 4}}, ThumbnailsLeft: left}}
+		f := newDeletionAPI(t, d)
+		owner := f.token(t, auth.RoleOwner, "*")
+		r := f.do(t, "POST", "/v0/archive/deletions", owner, map[string]any{})
+		if r.Status != 200 || len(r.Body) != 2 {
+			t.Fatalf("%d left: %d %v; want the answer as ever", left, r.Status, r.Body)
+		}
+		a := f.do(t, "GET", "/v0/actions", owner, nil)
+		if len(a.List) != 1 || a.List[0]["action"] != "archive.delete" {
+			t.Fatalf("%d left: actions = %v, want one deletion", left, a.List)
+		}
+		if got := a.List[0]["details"].(map[string]any)["segments_with_thumbnails_left"]; got != want {
+			t.Errorf("%d left: the audit says %v, want %v", left, got, want)
+		}
+	}
+}
+
 func TestDeletionScopeDefaultsAndRefusals(t *testing.T) {
 	d := &deleterFake{}
 	f := newDeletionAPI(t, d)

@@ -217,9 +217,14 @@ export function useTimeline(client: HiveClient | null, camera: string | undefine
 }
 
 /** An event on the timeline: an instant, or a span when it lasts (motion, storage.low; ADR-0020). `ongoing` spans reach to when they were read. */
-export type TimelineMark = { id: number; kind: string; at: number; end?: number; ongoing: boolean; source?: string };
+export type TimelineMark = {
+  id: number; kind: string; at: number; end?: number; ongoing: boolean; source?: string;
+  /** Set by withPersons: this mark is shown as a person, with the motion it was seen in. */
+  person?: { motion?: TimelineMark; confidence?: number };
+};
 
-const LASTING = new Set(["motion", "storage.low"]);
+const PERSON = "object.person";
+const LASTING = new Set(["motion", "storage.low", PERSON, "analytics.degraded"]);
 
 /** The day's events as marks: lasting ones span to their end or, while they last, to `now`; events with an unreadable time are dropped. */
 export function timelineMarks(events: ArchiveEvent[], now = Date.now()): TimelineMark[] {
@@ -235,6 +240,41 @@ export function timelineMarks(events: ArchiveEvent[], now = Date.now()): Timelin
     out.push({ id: e.id ?? 0, kind: e.kind ?? "", at, end, ongoing, source });
   }
   return out;
+}
+
+/**
+ * The marks with each person Event and the motion Event it belongs to
+ * (`data.episode`, ADR-0025) as one: the person's mark carries the motion,
+ * which no longer stands alone. A person whose motion is not among the marks
+ * (it began on the other side of midnight) stands without it.
+ */
+export function withPersons(marks: TimelineMark[], events: ArchiveEvent[]): TimelineMark[] {
+  const data = new Map(events.filter((e) => e.kind === PERSON).map((e) => [e.id, e.data as { episode?: number; confidence?: number } | undefined]));
+  const motions = new Map(marks.filter((m) => m.kind === "motion").map((m) => [m.id, m]));
+  const joined = marks.map((m): TimelineMark => {
+    if (m.kind !== PERSON) return m;
+    const d = data.get(m.id);
+    return { ...m, person: { motion: motions.get(d?.episode ?? NaN), confidence: d?.confidence } };
+  });
+  const taken = new Set(joined.map((m) => m.person?.motion?.id));
+  return joined.filter((m) => m.kind !== "motion" || !taken.has(m.id));
+}
+
+/**
+ * What the timeline draws: each person's motion, then the sign of the
+ * person, unless it would lie closer than `gap` ms to the last one drawn;
+ * on a busy day the signs would run together. Zooming in brings them back.
+ */
+export function withRoom(marks: TimelineMark[], gap: number): TimelineMark[] {
+  let last = -Infinity;
+  const drawn = new Set<TimelineMark>(); // a motion once, whoever was seen in it
+  for (const m of marks) {
+    if (m.person?.motion) drawn.add(m.person.motion);
+    if (m.person && m.at - last < gap) continue;
+    if (m.person) last = m.at;
+    drawn.add(m);
+  }
+  return [...drawn];
 }
 
 export function useEvents(client: HiveClient | null, camera: string | undefined, day: string | undefined) {

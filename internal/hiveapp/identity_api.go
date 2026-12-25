@@ -43,5 +43,5 @@ func (a *api) moveCamera(w http.ResponseWriter, r *http.Request, c camera.Camera
 			moved.Network = network
 		}
 	}
-	return moved, true
+	return moved.ForgetDigest(), true
 }

@@ -28,8 +28,9 @@ type host struct {
 	devs    map[string]uint64 // StatDev answers by path when set; else the real file system
 	newest  time.Time
 	online  int
-	probes  int // archive write probes
-	stores  int // database write probes
+	engine  error // why no video engine runs
+	probes  int   // archive write probes
+	stores  int   // database write probes
 }
 
 func newHost(t *testing.T) *host {
@@ -48,6 +49,7 @@ func (h *host) watchdog(opts ...func(*recording.Options)) *recording.Watchdog {
 		Store:    func(context.Context) error { h.stores++; return h.store },
 		Newest:   func(string) (time.Time, error) { return h.newest, nil },
 		Online:   func() int { return h.online },
+		Engine:   func() error { return h.engine },
 		OnChange: func(s recording.State) { h.changes = append(h.changes, s) },
 		Probe: func(dir string) error {
 			h.probes++
@@ -296,6 +298,30 @@ func TestAStalledEngineStopsRecording(t *testing.T) {
 	h.newest = h.newest.Add(10 * time.Minute)
 	if st := h.tick(w); !st.Recording() {
 		t.Fatalf("state = %+v, want recording once a segment starts", st)
+	}
+}
+
+// #233: a hive whose video engine does not run records nothing, and no camera
+// of its is ever online to say so. One check may fall into a restart.
+func TestAHiveWithoutItsEngineIsNotRecording(t *testing.T) {
+	h := newHost(t)
+	h.engine = errors.New("port 9997/tcp is not free")
+	w := h.watchdog()
+	if st := w.Check(context.Background()); !st.Recording() {
+		t.Fatalf("state = %+v at the first check, want recording until a second one confirms", st)
+	}
+	if st := h.tick(w); st.Reason != recording.EngineDown || st.Detail != h.engine.Error() {
+		t.Fatalf("state = %+v, want engine_down with the reason", st)
+	}
+	h.engine = nil
+	if st := h.tick(w); !st.Recording() {
+		t.Fatalf("state = %+v, want recording with the engine back", st)
+	}
+	h.engine = errors.New("starting")
+	h.tick(w)
+	h.engine = nil
+	if st := h.tick(w); !st.Recording() || len(h.changes) != 3 {
+		t.Fatalf("state = %+v, %d changes; want no episode for one check", st, len(h.changes))
 	}
 }
 

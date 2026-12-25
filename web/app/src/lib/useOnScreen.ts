@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 
-/** True while the element is (nearly) in the viewport; always true where IntersectionObserver is missing. */
-export function useOnScreen(ref: React.RefObject<Element | null>, margin = "200px"): boolean {
-  const [on, setOn] = useState(true);
+/**
+ * True while the element is (nearly) in the viewport; always true where
+ * IntersectionObserver is missing. `before` is the answer until the observer
+ * has spoken: false for what must not start for a whole list at once.
+ */
+export function useOnScreen(ref: React.RefObject<Element | null>, margin = "200px", before = true): boolean {
+  const [on, setOn] = useState(before || typeof IntersectionObserver === "undefined");
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
