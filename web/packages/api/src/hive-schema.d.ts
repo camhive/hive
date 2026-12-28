@@ -79,13 +79,108 @@ export interface paths {
                         "application/json": {
                             status?: string;
                             version?: string;
-                            /** @description Cameras recording now; only to programs on this machine (the updater, ADR-0018): loopback, not relayed, no Origin header */
+                            /** @description Cameras recording now; only to programs on this machine (the updater, ADR-0018): loopback by address or as localhost, not relayed, no Origin header */
                             recording?: number;
+                            /** @description The enabled cameras, for hive-updater's health check (ADR-0018, amendment 2026-12-26); only to programs on this machine, as `recording`. Absent without a video engine, with more than 300 cameras, and up to v0.1.13. */
+                            cameras?: {
+                                id: string;
+                                /**
+                                 * @description refused: offline by a rule of the hive's own (login_downgrade, redirect), so waiting does not bring it back. Treat a state you do not know as offline
+                                 * @enum {string}
+                                 */
+                                state: "recording" | "refused" | "offline";
+                                reason?: components["schemas"]["OfflineReason"];
+                                /**
+                                 * @description The name of the rule, while refused
+                                 * @example redirect
+                                 */
+                                rule?: string;
+                            }[];
+                            /**
+                             * @description The names of the rules by which this version refuses a camera, beside `cameras`; only to programs on this machine. hive-updater keeps a new version that refuses a camera only if the old one did not name that rule. A rule that starts to refuse more cameras gets a new name.
+                             * @example [
+                             *       "login_downgrade",
+                             *       "redirect"
+                             *     ]
+                             */
+                            refusal_rules?: string[];
                             /** @description Present while the hive does not record (#172), with the detail; only to programs on this machine (`hive status`). The status stays ok: liveness is not recording. */
                             not_recording?: components["schemas"]["NotRecording"];
-                            /** @description What hive-updater did and offers; only to programs on this machine (`hive status`, #109): loopback, not relayed, no Origin header, so never to a web page. Absent when the activity log cannot be read within a second. */
+                            /** @description Present when the video engine stopped answering since the hive started (#290); only to programs on this machine (`hive status`) */
+                            engine?: components["schemas"]["EngineHangs"];
+                            /** @description What hive-updater did and offers; only to programs on this machine (`hive status`, #109): loopback by address or as localhost, not relayed, no Origin header, so never to a web page. Absent when the activity log cannot be read within a second. */
                             updates?: components["schemas"]["UpdateReports"];
                         };
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/livez": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether the parts that keep the hive recording still move
+         * @description For hive-updater, which asks every 30 s and restarts a hive that stands still (#283, ADR-0018, amendment
+         *     2026-12-27); only for programs on this machine (loopback by address or as localhost, not relayed, no Origin header). The answer waits for
+         *     neither the database nor the video engine, so it comes while they hang; `/healthz` waits up to a second for the database. A hive up to
+         *     v0.1.13, and one that waits for its data disk, has no such path.
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK, also when something stands still */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /**
+                             * @description The part that has not taken a step for 5 minutes, or for 30 in the first half hour of a long task: ingest (the video engine and its sources), health (the poll of the cameras) or recording (the recording watchdog). Of several the one that stood still first. Absent when all move
+                             * @example health
+                             */
+                            stalled?: string;
+                            /** @description Seconds since its last step */
+                            stalled_s?: number;
+                            /**
+                             * @description Long tasks that run and began in the last 30 minutes: move (hive move-data copies the data), export, seal (sealing the archive)
+                             * @example [
+                             *       "export",
+                             *       "seal"
+                             *     ]
+                             */
+                            busy?: string[];
+                            /** @description As in /healthz. hive-updater does not act on it: the hive restarts its engine itself, and moves meanwhile (#290) */
+                            engine?: components["schemas"]["EngineHangs"];
+                        };
+                    };
+                };
+                /** @description not_found: asked from elsewhere */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
                     };
                 };
             };
@@ -645,14 +740,24 @@ export interface paths {
                         "video/mp4": unknown;
                     };
                 };
-                404: components["responses"]["NotFound"];
+                /** @description `code: no_footage` — nothing was recorded in the span; `code: not_found` — unknown camera, or one the token does not cover */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
                 423: components["responses"]["ArchiveLocked"];
-                /** @description `code: engine` — playback unavailable */
+                /** @description `code: recording_damaged` — the recording is there and cannot be read at `start`; `code: engine` — playback unavailable. Damage met after the first byte breaks the answer off */
                 502: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
                 };
             };
         };
@@ -713,7 +818,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description `code: no_audio` — no sound recorded (camera without microphone or recording sound switched off); or the camera is unknown */
+                /** @description `code: no_audio` — no sound recorded (camera without microphone or recording sound switched off); `code: no_footage` — nothing was recorded in the span; or the camera is unknown */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -732,12 +837,14 @@ export interface paths {
                     };
                 };
                 423: components["responses"]["ArchiveLocked"];
-                /** @description `code: engine` — playback unavailable */
+                /** @description `code: recording_damaged` — the recording is there and cannot be read at `start`; `code: engine` — playback unavailable */
                 502: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
                 };
             };
         };
@@ -898,7 +1005,7 @@ export interface paths {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
-                /** @description `code: not_ready` — the archive is not available yet */
+                /** @description `code: not_ready` — the archive is not available (yet); nothing was deleted */
                 503: {
                     headers: {
                         [name: string]: unknown;
@@ -2706,7 +2813,7 @@ export interface components {
              * @description Stable machine-readable code.
              * @enum {string}
              */
-            code: "token_missing" | "token_invalid" | "token_expired" | "clock_skew" | "wrong_hive" | "license_required" | "forbidden" | "not_found" | "invalid" | "bad_json" | "not_ready" | "engine" | "unsupported" | "camera" | "camera_auth" | "camera_redirect" | "plan_limit" | "internal" | "lan_only" | "local_login_disabled" | "local_login_rate_limited" | "invalid_credentials" | "weak_password" | "invalid_update_window" | "updates_unavailable" | "archive_locked" | "encryption_on" | "encryption_off" | "wrong_passphrase" | "unlock_rate_limited" | "moving" | "no_thumbnail";
+            code: "token_missing" | "token_invalid" | "token_expired" | "clock_skew" | "wrong_hive" | "license_required" | "forbidden" | "not_found" | "invalid" | "bad_json" | "not_ready" | "engine" | "unsupported" | "camera" | "camera_auth" | "camera_redirect" | "plan_limit" | "internal" | "lan_only" | "local_login_disabled" | "local_login_rate_limited" | "invalid_credentials" | "weak_password" | "invalid_update_window" | "updates_unavailable" | "archive_locked" | "encryption_on" | "encryption_off" | "wrong_passphrase" | "unlock_rate_limited" | "moving" | "no_thumbnail" | "no_footage" | "recording_damaged";
             message: string;
         };
         /** @description The hive does not record (#172, ADR-0024 amendment): since when and why, from the hive's
@@ -2717,7 +2824,9 @@ export interface components {
          *     started (restart the hive once the disk is back); archive_unwritable: it cannot be read, or a
          *     test write into it failed, at two checks in a row; database: the hive's database answered with
          *     I/O, corruption or read-only errors twice in a row; engine_down: no video engine runs, at two
-         *     checks in a row, for example because another program holds one of its ports (#233);
+         *     checks in a row, for example because another program holds one of its ports (#233), or it does
+         *     not answer (#290) or takes no camera (#294) and was already restarted three times within an
+         *     hour (`engine`);
          *     engine_stalled: a camera is online but no new segment for recording_stall_minutes plus a
          *     segment's length, at two checks.
          *      */
@@ -2729,6 +2838,40 @@ export interface components {
             /** @description What was seen (paths, errors); only in /healthz to programs on this machine */
             detail?: string;
         };
+        /** @description The hive asks its video engine every 10 s whether it lives, and restarts one that left six
+         *     questions in a row without an answer (#290; engine.hung_restarted in the activity log), or that
+         *     answered 30 in a row and all the while took the video of no camera, though one at least sent it
+         *     (#294; engine.refused_restarted): at most three times within an hour for both together. Then it
+         *     is left as it is until it answers and takes a camera or the first of the three is an hour old,
+         *     and not_recording says engine_down (ADR-0002, amendments of 2026-12-27). Absent when the engine
+         *     was never restarted for that since the hive started.
+         *      */
+        EngineHangs: {
+            /**
+             * @description For these reasons, within the last hour
+             * @example 1
+             */
+            restarts: number;
+            /** @description The last of them since the hive started, however long ago */
+            last_restart: {
+                /** Format: date-time */
+                at: string;
+                why?: components["schemas"]["EngineTrouble"];
+                /**
+                 * @description Seconds it had been so then: since its last answer, or since it took no camera
+                 * @example 60
+                 */
+                silent_s: number;
+            };
+            /** @description Seconds the engine that runs now has been so. Absent when it answers and takes cameras */
+            silent_s?: number;
+            why?: components["schemas"]["EngineTrouble"];
+        };
+        /**
+         * @description no_answer: the video engine does not answer the hive (also meant where a hive before #294 says nothing). takes_no_camera: it answers, and takes the video of no camera
+         * @enum {string}
+         */
+        EngineTrouble: "no_answer" | "takes_no_camera";
         HiveInfo: {
             /**
              * @description How the running hive names itself: the release version, then the commit and the build time; a local build starts with dev
@@ -2737,6 +2880,8 @@ export interface components {
             version: string;
             /** @description Present while the hive does not record (#172); absent while it records, and from hives older than 0.1.11 */
             not_recording?: components["schemas"]["NotRecording"];
+            /** @description Present when the video engine stopped answering since the hive started (#290) */
+            engine?: components["schemas"]["EngineHangs"];
             /**
              * @description Archive encryption (ADR-0019), as GET /v0/archive/encryption answers it: locked means playback and exports wait for the owner
              * @enum {string}
@@ -2803,14 +2948,66 @@ export interface components {
              * @example 0.2.0
              */
             needs_package?: string;
-            /** @description The updater's last update or rollback, from the activity log */
+            /** @description An update that hive-updater put off (update.put_off), because without a trusted answer of the running hive it could not judge the new version (ADR-0018, amendment 2026-12-26). It tries again by itself. Reported when the owner asked for the update, or when the hive does not answer or waits for its data disk, or the version is held; absent once `until` has passed. While the hive waits for that disk only /healthz gives it, on this machine. */
+            put_off?: {
+                /** @example 0.1.15 */
+                version: string;
+                /**
+                 * @description starting: the hive has not run for 5 minutes yet, or not tried every camera. no_answer: it did not answer hive-updater as the version that was started; the first try after two hours of that installs the update without comparing cameras. disk: it waited for its data disk; the update is tried again when the disk is back, and installed without comparing cameras after a day without it. held: this version was installed and kept standing still; it is offered again only when the running version stands still too, and never when that one moves for an hour (amendment 2026-12-27)
+                 * @enum {string}
+                 */
+                reason: "starting" | "no_answer" | "disk" | "held";
+                /**
+                 * Format: date-time
+                 * @description The next try is no later than this
+                 */
+                until: string;
+            };
+            /** @description The last time hive-updater restarted the hive because it stood still (watchdog.restarted; #283, ADR-0018, amendment 2026-12-27). It stays until the activity log has moved on. */
+            last_restart?: {
+                /** Format: date-time */
+                at: string;
+                /**
+                 * @description no_answer: the whole hive was silent. stalled: it answered, and `part` stood still
+                 * @enum {string}
+                 */
+                why: "no_answer" | "stalled";
+                /**
+                 * @description ingest, health or recording, as in /livez
+                 * @example health
+                 */
+                part?: string;
+                /** @description Seconds it had been so when it was ended */
+                silent_s: number;
+                /** @description It hung again after that, the third restart within an hour, and was left alone for a while (watchdog.gave_up). Absent otherwise */
+                gave_up?: boolean;
+            };
+            /** @description The updater's last update or rollback, or that a version does not run well and stays, from the activity log */
             last?: {
                 /** @enum {string} */
-                action: "update.applied" | "update.rolled_back";
+                action: "update.applied" | "update.rolled_back" | "update.not_rolled_back";
                 from: string;
                 to: string;
                 /** Format: date-time */
                 at: string;
+                /**
+                 * @description After update.not_rolled_back: why the version `to`, which does not run well, was not taken back to `from` (ADR-0018, amendment 2026-12-27). not_written: hive-updater could not write that, and tries again every half minute. no_version: `from` is not stored any more. crashing, no_answer: `to` keeps standing still and is restarted, but `from` did not work at all (it kept stopping, or did not answer). Absent otherwise.
+                 * @enum {string}
+                 */
+                reason?: "not_written" | "no_version" | "crashing" | "no_answer";
+                /**
+                 * @description After update.applied: the cameras were not compared, because the version before (`from`) did not work (ADR-0018, amendment 2026-12-26). crashing: it kept stopping. no_answer: it did not answer hive-updater for two hours. waits_for_disk: it waited for its data disk for a day. Whether the cameras record is for the owner to check. Absent otherwise.
+                 * @enum {string}
+                 */
+                not_compared?: "crashing" | "no_answer" | "waits_for_disk";
+                /** @description After update.rolled_back: the cameras it was for (ADR-0018, amendment 2026-12-26). They recorded before the update, and in the last answer of the new version (`to`) they neither recorded nor were refused by a rule that the version before (`from`) does not have. Absent when the new version died or never answered, and from a hive-updater up to v0.1.13. */
+                cameras?: {
+                    /** @description The camera's id; it may have been removed since */
+                    camera: string;
+                    reason?: components["schemas"]["OfflineReason"];
+                    /** @description The new version refused the camera by a rule that `from` has too, and under which it recorded: either the new version applies the rule wrongly, or the camera changed during the update. Absent otherwise */
+                    same_rule?: boolean;
+                }[];
             };
         };
         Source: {
@@ -3007,7 +3204,7 @@ export interface components {
                 /** @description Files, both streams, including pending */
                 segments?: number;
                 bytes?: number;
-                /** @description Files still being written; deleted once closed */
+                /** @description Files still being written, also those that began a moment ago, and, without dry_run, those that could not be removed; the hive deletes them as soon as it can. GET /v0/actions then has archive.delete_pending for the camera, whose pending is what is left (0: all are gone), or after about 70 minutes, earlier when the hive restarts often, archive.delete_gave_up, whose left is how many stay */
                 pending?: number;
             }[];
             exports?: {
@@ -3030,13 +3227,14 @@ export interface components {
             /** @description true: the camera takes its login only in clear (RTSP Basic without TLS), so others on the network can read its password (ADR-0017, decision 10). By the last connection that the camera answered. Only to the owner; absent otherwise, and on hives before v0.1.13 */
             login_in_clear?: boolean;
         };
+        /**
+         * @description unreachable: no connection to the camera's address (no answer in time, refused, no route, unknown name); login_refused: the camera refuses the login or wants one; login_downgrade: the camera has taken its login with Digest before and now wants the password in clear (Basic), which the hive does not send until the owner enters the camera's address or login anew (ADR-0017, decision 10); stream_missing: the camera has no stream at that path; redirect: the camera refers the hive to another address, where the hive does not go, so that the camera's login goes nowhere else (ADR-0017, decision 9); no_video: the address takes the connection and no video comes; engine: the hive's own video engine does not take the stream, which says nothing about the camera; unknown: anything else, the hive's log has the text. More reasons may come: treat one you do not know as unknown.
+         * @enum {string}
+         */
+        OfflineReason: "unreachable" | "login_refused" | "login_downgrade" | "stream_missing" | "redirect" | "no_video" | "engine" | "unknown";
         /** @description Why an offline stream has no video, by the hive's last attempt (ADR-0015, decision 5). Absent while the stream is online, until the first attempt has ended, and on hives before v0.1.13. */
         NotConnected: {
-            /**
-             * @description unreachable: no connection to the camera's address (no answer in time, refused, no route, unknown name); login_refused: the camera refuses the login or wants one; login_downgrade: the camera has taken its login with Digest before and now wants the password in clear (Basic), which the hive does not send until the owner enters the camera's address or login anew (ADR-0017, decision 10); stream_missing: the camera has no stream at that path; redirect: the camera refers the hive to another address, where the hive does not go, so that the camera's login goes nowhere else (ADR-0017, decision 9); no_video: the address takes the connection and no video comes; engine: the hive's own video engine does not take the stream, which says nothing about the camera; unknown: anything else, the hive's log has the text. More reasons may come: treat one you do not know as unknown.
-             * @enum {string}
-             */
-            reason: "unreachable" | "login_refused" | "login_downgrade" | "stream_missing" | "redirect" | "no_video" | "engine" | "unknown";
+            reason: components["schemas"]["OfflineReason"];
             /**
              * Format: date-time
              * @description When the last attempt ended

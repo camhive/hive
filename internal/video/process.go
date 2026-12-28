@@ -3,7 +3,6 @@ package video
 import (
 	"context"
 	"log/slog"
-	"os"
 	"os/exec"
 	"runtime"
 	"time"
@@ -35,11 +34,14 @@ type process struct {
 // On Linux the kernel ends the engine when the thread that started it ends,
 // not when the Hive does. So the engine gets a thread of its
 // own that lasts as long as it: never unlocked, it runs nothing else.
-func startProcess(binary, config, dir string, output *os.File, grace time.Duration, log *slog.Logger) (*process, error) {
+//
+// Its output goes to the log through a pipe.
+func startProcess(binary, config, dir string, output *engineLog, grace time.Duration, log *slog.Logger) (*process, error) {
 	ctx, stop := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, binary, config) //nolint:gosec // binary from validated config
 	cmd.Dir = dir
-	cmd.Stdout, cmd.Stderr = output, output
+	output.begin()
+	cmd.Stdout, cmd.Stderr = output, output // the same one: one pipe, its lines in order
 	cmd.Cancel = func() error { return askToEnd(cmd.Process) }
 	cmd.WaitDelay = grace
 	p := &process{cmd: cmd, stop: stop, exited: make(chan struct{})}
@@ -47,12 +49,15 @@ func startProcess(binary, config, dir string, output *os.File, grace time.Durati
 	go func() {
 		runtime.LockOSThread()
 		release, err := startWithHive(cmd, log)
-		started <- err
 		if err != nil {
+			output.end()
+			started <- err
 			return
 		}
+		started <- nil
 		_ = cmd.Wait() // it fails for every stopped engine, however it ended: the state says more
 		release()
+		output.end()
 		log.Info("mediamtx exited", "state", cmd.ProcessState)
 		close(p.exited)
 	}()

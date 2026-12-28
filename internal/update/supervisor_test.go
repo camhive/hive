@@ -13,14 +13,25 @@ import (
 )
 
 // fakeHives runs "versions" as fake processes; a version listed in broken
-// starts but never becomes healthy, one in crashing exits at once.
+// starts but never becomes healthy, one in crashing exits at once. says is
+// what a version answers besides its version; two cameras recording without.
 type fakeHives struct {
 	mu       sync.Mutex
 	started  []string
 	running  string
 	broken   map[string]bool
 	crashing map[string]bool
+	stumbles int           // so many starts of 0.1.4 crash at once, then it runs
+	lives    time.Duration // 0.1.4 crashes after this; 0: never
+	says     map[string]update.Health
+	turnAt   int              // the answer of 0.1.5 at which turn happens to it; 0: never
+	turn     func(*fakeHives) // holds the lock
+	poses    string           // the version that 0.1.5 answers with, when not its own
+	before   string           // the same for 0.1.4
 	stopped  int
+	aborted  int           // ended for standing still
+	clings   time.Duration // how long it takes to end one that stands still
+	since    time.Time     // the last start
 	last     *fakeProc
 }
 
@@ -54,15 +65,38 @@ func (p *fakeProc) Stop() error {
 	return nil
 }
 
+func (p *fakeProc) Abort() bool {
+	time.Sleep(p.h.clings)
+	p.h.mu.Lock()
+	defer p.h.mu.Unlock()
+	p.h.aborted++
+	p.h.running = ""
+	p.exit <- errors.New("quit")
+	return true
+}
+
 func (h *fakeHives) Start(_ context.Context, v update.Version, _ string) (update.Process, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.started = append(h.started, v.String())
+	h.started, h.since = append(h.started, v.String()), time.Now()
 	p := &fakeProc{h: h, ver: v.String(), exit: make(chan error, 1)}
 	h.last = p
-	if h.crashing[v.String()] {
+	old := v.String() == "0.1.4"
+	stumbles := old && h.stumbles > 0
+	if stumbles {
+		h.stumbles--
+	}
+	if h.crashing[v.String()] || stumbles {
 		p.exit <- errors.New("crashed")
 		return p, nil
+	}
+	if old && h.lives > 0 {
+		time.AfterFunc(h.lives, func() {
+			select {
+			case p.exit <- errors.New("crashed"):
+			default: // stopped before
+			}
+		})
 	}
 	h.running = v.String()
 	return p, nil
@@ -75,7 +109,23 @@ func (h *fakeHives) Health(context.Context) (update.Health, error) {
 		return update.Health{}, errors.New("no answer")
 	}
 	v, _ := update.ParseVersion(h.running)
-	return update.Health{Version: v, Recording: 2}, nil
+	if h.turnAt > 0 && h.running == "0.1.5" {
+		if h.turnAt--; h.turnAt == 0 {
+			h.turn(h)
+		}
+	}
+	said, ok := h.says[h.running]
+	if !ok {
+		said.Recording = 2
+	}
+	if h.poses != "" && h.running == "0.1.5" {
+		v, _ = update.ParseVersion(h.poses)
+	}
+	if h.before != "" && h.running == "0.1.4" {
+		v, _ = update.ParseVersion(h.before)
+	}
+	said.Version = v
+	return said, nil
 }
 
 func (h *fakeHives) runningVersion() string {
@@ -132,6 +182,7 @@ func supervisorWith(t *testing.T, hives *fakeHives, src update.Channel, with fun
 		Policy: func() update.Policy { return update.Policy{Mode: update.Automatic, Window: update.AllDay, Source: src} },
 		Hive:   "hv_1", Updater: v(t, "0.1.4"),
 		CheckEvery: time.Hour, HealthTimeout: 300 * time.Millisecond, Poll: 10 * time.Millisecond, Restart: 10 * time.Millisecond,
+		Settle: time.Nanosecond,
 		Report: func(kind string, data map[string]any) { mu.Lock(); events = append(events, kind); mu.Unlock() },
 	}
 	if with != nil {

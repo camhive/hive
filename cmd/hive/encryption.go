@@ -86,12 +86,15 @@ func (k keyWithEngine) Enable(passphrase string) error {
 }
 
 // sealLoop seals closed segments and stored exports while encryption is on,
-// at once (what a crash left behind) and then every sealEvery.
-func sealLoop(ctx context.Context, vault *archivekey.Vault, idx *archive.Index, root string, exports *export.Manager, failed func(error), log *slog.Logger) {
+// at once (what a crash left behind) and then every sealEvery. A pass is a long
+// task: after encryption was switched on it seals the whole archive.
+func sealLoop(ctx context.Context, task func(name string) (end func()), vault *archivekey.Vault, idx *archive.Index, root string, exports *export.Manager, failed func(error), log *slog.Logger) {
 	t := time.NewTicker(sealEvery)
 	defer t.Stop()
 	for {
+		end := task("seal")
 		sealOnce(ctx, vault, idx, root, exports, failed, log)
+		end()
 		select {
 		case <-ctx.Done():
 			return
@@ -108,7 +111,7 @@ func sealOnce(ctx context.Context, vault *archivekey.Vault, idx *archive.Index, 
 	if to == nil {
 		return
 	}
-	if _, err := idx.Seal(ctx, root, to, time.Now()); err != nil && ctx.Err() == nil {
+	if _, err := idx.Seal(ctx, root, to); err != nil && ctx.Err() == nil {
 		log.Error("sealing segments", "err", err)
 		failed(err)
 	}

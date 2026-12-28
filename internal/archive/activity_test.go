@@ -138,7 +138,8 @@ func TestReconcileStoresTheActivityProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	segs, _ := idx.Range(ctx, "cam_a", "main", time.Time{}, time.Now().Add(24*time.Hour))
-	if len(segs) != 2 || segs[0].Duration != 25*time.Second || segs[0].Activity == nil {
+	if len(segs) != 2 || segs[0].Duration != 26371*time.Millisecond || // 25 s, the first of them due after 123456 ticks
+		segs[0].Activity == nil {
 		t.Fatalf("segments = %+v", segs)
 	}
 	if a := segs[0].Activity; a.VideoKbps[1] != 40 || a.SoundDB[0] != -6 {

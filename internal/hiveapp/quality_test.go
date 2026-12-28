@@ -167,12 +167,16 @@ func TestRemoteRequestsGetThePlanQualityLANRequestsDoNot(t *testing.T) {
 	if r := q.relayed.do(t, "POST", "/v0/cameras/"+string(q.both.ID)+"/exports", free, long); r.Status != 403 || r.Body["code"] != "plan_limit" {
 		t.Fatalf("relayed export over the cap: %d %v", r.Status, r.Body)
 	}
-	if r := q.relayed.do(t, "POST", "/v0/cameras/"+string(q.both.ID)+"/exports", free, short); r.Status != 202 || r.Body["stream"] != "sub" {
+	r := q.relayed.do(t, "POST", "/v0/cameras/"+string(q.both.ID)+"/exports", free, short)
+	if r.Status != 202 || r.Body["stream"] != "sub" {
 		t.Fatalf("relayed export: %d %v", r.Status, r.Body)
 	}
-	if r := q.direct.do(t, "POST", "/v0/cameras/"+string(q.both.ID)+"/exports", free, long); r.Status != 202 || r.Body["stream"] != "main" {
+	q.relayed.exportEnded(t, free, r)
+	r = q.direct.do(t, "POST", "/v0/cameras/"+string(q.both.ID)+"/exports", free, long)
+	if r.Status != 202 || r.Body["stream"] != "main" {
 		t.Fatalf("LAN export is not limited by plan: %d %v", r.Status, r.Body)
 	}
+	q.direct.exportEnded(t, free, r)
 }
 
 // Full-quality tokens keep the requested stream on every path.

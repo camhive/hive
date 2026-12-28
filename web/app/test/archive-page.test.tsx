@@ -20,7 +20,7 @@ const at = (h: number, m = 0) => new Date(day.getTime() + (h * 60 + m) * 60_000)
 /** A day button's accessible name: the full date. */
 const dayName = (key: string) => dayStart(key).toLocaleDateString("en", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
-function stub(opts: { exportMax: number; hive?: Record<string, unknown> }) {
+function stub(opts: { exportMax: number; hive?: Record<string, unknown>; play?: () => Response }) {
   const h = opts.hive ?? hive;
   const calls: string[] = [];
   const jobs: unknown[] = [];
@@ -40,7 +40,7 @@ function stub(opts: { exportMax: number; hive?: Record<string, unknown> }) {
           { id: 3, kind: "motion", at: at(21), camera: "cam_1", data: { source: "camera" } }, // still going on
         ]);
         case "GET /v0/cameras/cam_1/archive/audio": return json(404, { code: "no_audio", message: "" });
-        case "GET /v0/cameras/cam_1/archive/play": return new Response(new Uint8Array([0, 0, 0, 1]), { status: 200, headers: { "Content-Type": "video/mp4" } });
+        case "GET /v0/cameras/cam_1/archive/play": return opts.play ? opts.play() : new Response(new Uint8Array([0, 0, 0, 1]), { status: 200, headers: { "Content-Type": "video/mp4" } });
         case "POST /v0/cameras/cam_1/exports": {
           const b = (await req.json()) as { duration_seconds: number; start: string };
           if (b.duration_seconds > opts.exportMax * 60) return json(403, { code: "plan_limit", message: "" });
@@ -162,6 +162,35 @@ describe("archive on the hive page", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Back to live" })).toBeNull());
     expect(within(screen.getByTestId("camera-detail")).getByTestId("tile").dataset.camera).toBe("cam_1");
   }, 20_000);
+
+  it("says why a moment does not play: a damaged recording, or keyframes too far apart for the browser (#272)", async () => {
+    const seek = async (play: () => Response, said: string | RegExp) => {
+      stub({ exportMax: 10, play });
+      mount("/hives/hv_1/archive?day=2026-11-09");
+      const timeline = await screen.findByTestId("timeline", undefined, { timeout: 5000 });
+      await waitFor(() => expect(within(timeline).getAllByTestId("segment")).toHaveLength(2));
+      vi.spyOn(timeline, "getBoundingClientRect").mockReturnValue({ left: 0, width: 240, top: 0, height: 32, right: 240, bottom: 32, x: 0, y: 0, toJSON: () => ({}) });
+      fireEvent.click(timeline, { clientX: 85 });
+      expect(await screen.findByText(said)).toBeInTheDocument();
+    };
+    await seek(() => json(502, { code: "recording_damaged", message: "" }), /recording is damaged at this point/);
+    cleanup();
+
+    class FullMS extends EventTarget {
+      static isTypeSupported = () => true;
+      readyState = "open";
+      constructor() { super(); setTimeout(() => this.dispatchEvent(new Event("sourceopen"))); }
+      addSourceBuffer() {
+        let n = 0;
+        const sb = Object.assign(new EventTarget(), { updating: false, appendBuffer() { if (n++) throw new DOMException("full", "QuotaExceededError"); } });
+        return sb;
+      }
+      endOfStream() { /* never reached */ }
+    }
+    vi.stubGlobal("MediaSource", FullMS);
+    const two = () => new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array([1])); c.enqueue(new Uint8Array([2])); c.close(); } });
+    await seek(() => new Response(two(), { status: 200 }), /sends keyframes too rarely/);
+  });
 
   it("lists the day's motion and storage.low events and plays from one when it is picked (ADR-0020)", async () => {
     const calls = stub({ exportMax: 10 });

@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net"
 	"net/textproto"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -291,6 +293,70 @@ func TestRunTheEngineIsNotTheCamera(t *testing.T) {
 
 // Video clears the failure; losing it is Unknown until the next attempt says
 // more.
+// #294: only an engine that leaves the hive's stream without an answer may be ended for
+// it. One that answers has judged the stream, and a camera that does not come as far says
+// nothing about the engine; nor does a hive that has no socket left.
+func TestAFailureSaysWhetherTheEngineLeftItUnanswered(t *testing.T) {
+	const nobody = "127.0.0.1:1"
+	port := testports.Get(t, 1)[0]
+	startCamera(t, port)
+	camera := fmt.Sprintf("rtsp://127.0.0.1:%d/cam", port)
+	engine := func(announce string) string {
+		return rtspServer(t, func(method string) string {
+			if method == "OPTIONS" {
+				return "RTSP/1.0 200 OK\r\nPublic: ANNOUNCE, SETUP, RECORD\r\n"
+			}
+			return announce
+		})
+	}
+	dropping, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dropping.Close() })
+	go func() {
+		for {
+			conn, err := dropping.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	for name, tc := range map[string]struct {
+		source, target string
+		reason         Reason
+		unanswered     bool
+	}{
+		"silent":                  {camera, engine(""), Engine, true},
+		"nobody listens":          {camera, nobody, Engine, true},
+		"it drops the connection": {camera, dropping.Addr().String(), Engine, true},
+		"it does not want it":     {camera, engine("RTSP/1.0 400 Bad Request\r\n"), Engine, false},
+		"the camera is not there": {"rtsp://" + nobody + "/cam", engine(""), Unreachable, false},
+		"the camera is silent":    {"rtsp://" + rtspServer(t, func(string) string { return "" }) + "/cam", engine(""), NoVideo, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := next(t, watched(t, Config{Source: tc.source, Target: "rtsp://" + tc.target + "/x", MaxBackoff: time.Hour}))
+			if f == nil || f.Reason != tc.reason || f.Unanswered != tc.unanswered {
+				t.Errorf("told %+v, want %s, unanswered %v", f, tc.reason, tc.unanswered)
+			}
+		})
+	}
+	var lost *Failure
+	had := session{cfg: Config{OnFailure: func(f *Failure) { lost = f }}, playing: time.Now()}
+	if had.end(engineError{io.EOF}); lost == nil || lost.Unanswered {
+		t.Errorf("a session that had video is lost: %+v; the next attempt tells", lost)
+	}
+	if !unanswered(engineError{liberrors.ErrClientRequestTimedOut{}}) { // a path that waits for its disk
+		t.Error("a request that timed out is an answer")
+	}
+	for _, no := range ownErrors {
+		if unanswered(engineError{&net.OpError{Op: "dial", Err: os.NewSyscallError("socket", no)}}) {
+			t.Errorf("%v is the hive's own", no)
+		}
+	}
+}
+
 func TestRunFollowsTheCameraAwayAndBack(t *testing.T) {
 	ports := testports.Get(t, 2)
 	cam := startCamera(t, ports[0])
@@ -418,4 +484,29 @@ func (l *lockedBuffer) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
+}
+
+// The closed list behind an update's health check (ADR-0018, amendment
+// 2026-12-26): only what the hive itself decided against a camera that
+// answers. A camera that refuses the login is none: a version that garbles
+// logins looks the same.
+//
+// A rule that starts to refuse cameras it let through before needs a new name
+// here (see rules); this test then changes with it.
+func TestRefusalsAreTheReasonsOfTheHivesOwnRules(t *testing.T) {
+	want := map[Reason]string{LoginDowngrade: "login_downgrade", Redirect: "redirect"}
+	var names []string
+	for _, r := range Reasons() {
+		if got := r.Rule(); got != want[r] {
+			t.Errorf("%s: rule %q, want %q", r, got, want[r])
+		}
+		if r.Rule() != "" {
+			names = append(names, r.Rule())
+		}
+	}
+	slices.Sort(names)
+	// What the Hive announces is what its reasons carry, no name more or less.
+	if got := Rules(); !slices.Equal(got, names) {
+		t.Fatalf("announced %q, the reasons have %q", got, names)
+	}
 }

@@ -54,18 +54,18 @@ func runningHive(t *testing.T, running string) hiveconfig.Paths {
 // 0.1.5 package says what runs, what the updater did and offers, and
 // that this command is the older one.
 func TestStatusReportsTheRunningHiveNotThePackageBinary(t *testing.T) {
-	paths := runningHive(t, "0.1.6 (a73f337, 2026-11-15)")
+	paths := runningHive(t, "0.1.6 (a73f337ca539, 2026-11-15)")
 	var out bytes.Buffer
-	if code := runStatus(running, version.Info{Version: "0.1.5", Commit: "0af03ce"}, paths, &out, io.Discard); code != 0 {
+	if code := runStatus(running, version.Info{Version: "0.1.5", Commit: "0af03ceebac1"}, paths, &out, io.Discard); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
 	got := out.String()
 	for _, want := range []string{
 		"running\n",
-		"hive: 0.1.6 (a73f337, 2026-11-15)\n",
+		"hive: 0.1.6 (a73f337ca539, 2026-11-15)\n",
 		"last update: 0.1.5 -> 0.1.6, applied " + time.Date(2026, 11, 16, 3, 12, 0, 0, time.UTC).Local().Format("2006-01-02 15:04 -07:00") + "\n",
 		"update on offer: 0.1.7\n",
-		"this command: 0.1.5 (0af03ce), older than the running hive; hive-updater runs its own copy\n",
+		"this command: 0.1.5 (0af03ceebac1), older than the running hive; hive-updater runs its own copy\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in\n%s", want, got)
@@ -77,7 +77,7 @@ func TestStatusReportsTheRunningHiveNotThePackageBinary(t *testing.T) {
 }
 
 func TestStatusSaysNothingAboutTheCommandWhenItIsCurrent(t *testing.T) {
-	paths := runningHive(t, "0.1.6 (a73f337, 2026-11-15)")
+	paths := runningHive(t, "0.1.6 (a73f337ca539, 2026-11-15)")
 	for _, self := range []version.Info{{Version: "0.1.6"}, {Version: "0.1.7"}, {}} { // {} is a dev build
 		var out bytes.Buffer
 		runStatus(running, self, paths, &out, io.Discard)
@@ -130,12 +130,14 @@ func TestHiveAddressFallsBackToTheDefault(t *testing.T) {
 // `hive version` still prints its own version, marked as the package
 // binary, and then what runs.
 func TestVersionMarksThePackageBinaryAndNamesTheRunningHive(t *testing.T) {
-	paths := runningHive(t, "0.1.6 (a73f337, 2026-11-15)")
+	paths := runningHive(t, "0.1.6 (a73f337ca539, 2026-11-15)")
 	var out bytes.Buffer
-	reportVersion(context.Background(), &out, io.Discard, version.Info{Version: "0.1.5", Commit: "0af03ce"}, paths)
-	want := "camhive-hive 0.1.5 (0af03ce) (this binary)\n" +
-		"running hive: 0.1.6 (a73f337, 2026-11-15)\n" +
-		"this command: 0.1.5 (0af03ce), older than the running hive; hive-updater runs its own copy\n"
+	reportVersion(context.Background(), &out, io.Discard, version.Info{Version: "0.1.5", Commit: "0af03ceebac1"}, paths)
+	want := "camhive-hive 0.1.5 (0af03ceebac1) (this binary)\n" +
+		"built from: https://github.com/camhive/hive/commit/0af03ceebac1\n" +
+		"how to check a release: https://github.com/camhive/hive/blob/main/BUILD.md\n" +
+		"running hive: 0.1.6 (a73f337ca539, 2026-11-15)\n" +
+		"this command: 0.1.5 (0af03ceebac1), older than the running hive; hive-updater runs its own copy\n"
 	if out.String() != want {
 		t.Fatalf("got\n%s\nwant\n%s", out.String(), want)
 	}
@@ -155,7 +157,7 @@ func TestOlderComparesReleasesOnly(t *testing.T) {
 		running string
 		want    bool
 	}{
-		{"0.1.5", "0.1.6 (a73f337, 2026-11-15)", true},
+		{"0.1.5", "0.1.6 (a73f337ca539, 2026-11-15)", true},
 		{"0.1.6", "0.1.6", false},
 		{"0.1.7", "0.1.6", false},
 		{"", "0.1.6", false},    // a dev build has no release to compare
@@ -207,7 +209,7 @@ func TestLANLinesNameEveryAddressWithTheTLSPort(t *testing.T) {
 }
 
 func TestStatusPrintsTheHivesLANAddresses(t *testing.T) {
-	paths := runningHive(t, "0.1.6 (a73f337, 2026-11-15)")
+	paths := runningHive(t, "0.1.6 (a73f337ca539, 2026-11-15)")
 	var out bytes.Buffer
 	runStatus(running, version.Info{Version: "0.1.6"}, paths, &out, io.Discard)
 	addrs := hiveagent.LANAddrs()

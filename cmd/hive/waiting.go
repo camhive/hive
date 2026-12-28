@@ -13,6 +13,7 @@ import (
 
 	"github.com/camhive/hive/internal/hiveapp"
 	"github.com/camhive/hive/internal/recording"
+	"github.com/camhive/hive/internal/update/journal"
 	"github.com/camhive/hive/internal/version"
 )
 
@@ -27,15 +28,22 @@ import (
 // diskWaitEvery is how often a waiting hive checks for its disk.
 const diskWaitEvery = 30 * time.Second
 
-// waitingHandler is a waiting hive's API: /healthz only.
-func waitingHandler(version string, since time.Time, detail string) http.Handler {
+// waitingHandler is a waiting hive's API: /healthz only. To programs on this
+// machine it says what hive-updater wrote into its directory, updater: nothing
+// else tells the owner why no update comes (ADR-0018, amendment 2026-12-26).
+func waitingHandler(version string, since time.Time, detail, updater string) http.Handler {
 	zero := 0
 	health := hiveapp.Health{Status: "ok", Version: version, Recording: &zero,
 		NotRecording: &hiveapp.NotRecording{Since: since.UTC(), Reason: recording.DiskNotMounted, Detail: detail}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		out := health
+		if r.Header.Get("Origin") == "" { // not a web page; the listener is loopback
+			entries, _ := journal.Peek(updater) // what cannot be read is not worth a failed health check
+			out.Updates = hiveapp.WaitingReports(version, entries)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(health)
+		_ = json.NewEncoder(w).Encode(out)
 	})
 	return mux
 }
@@ -81,7 +89,7 @@ func waitFor(ctx context.Context, check func() error, tick <-chan time.Time, log
 // starts the hive; it ends the service's run when ctx ends first.
 func (p *program) waitForDisk(ctx context.Context, cause error) {
 	since := time.Now()
-	srv := serveWaiting(ctx, hiveConfig(p.paths, io.Discard).ListenAddr, waitingHandler(version.Current().String(), since, cause.Error()), p.log)
+	srv := serveWaiting(ctx, hiveConfig(p.paths, io.Discard).ListenAddr, waitingHandler(version.Current().String(), since, cause.Error(), journal.DefaultDir()), p.log)
 	t := time.NewTicker(diskWaitEvery)
 	back := waitFor(ctx, func() error { return identityGuard(os.Getenv("CAMHIVE_DATA_DIR"), systemdUnit, otherFS) }, t.C, p.log)
 	t.Stop()

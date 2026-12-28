@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,16 +51,51 @@ type UpdateReports struct {
 	Available string `json:"available,omitempty"`
 	// NeedsPackage needs a newer hive-updater than this one: a package
 	// install, not Update now.
-	NeedsPackage string      `json:"needs_package,omitempty"`
-	Last         *LastUpdate `json:"last,omitempty"`
+	NeedsPackage string `json:"needs_package,omitempty"`
+	// PutOff is an update that waits for its next try.
+	PutOff *PutOffUpdate `json:"put_off,omitempty"`
+	Last   *LastUpdate   `json:"last,omitempty"`
+	// LastRestart is the last time hive-updater ended this hive because it
+	// stood still (#283).
+	LastRestart *WatchdogRestart `json:"last_restart,omitempty"`
 }
 
-// LastUpdate is the updater's last update.applied or update.rolled_back.
+// WatchdogRestart is the updater's last watchdog.restarted (ADR-0018, amendment
+// 2026-12-27).
+type WatchdogRestart struct {
+	At      time.Time `json:"at"`
+	Why     string    `json:"why"`            // no_answer | stalled
+	Part    string    `json:"part,omitempty"` // what stood still, when the hive said it
+	Seconds int       `json:"silent_s"`       // for how long, when it was ended
+	// GaveUp: it hung again after that, and was not restarted at once.
+	GaveUp bool `json:"gave_up,omitempty"`
+}
+
+// PutOffUpdate is an update that hive-updater put off, because this hive could
+// not say which cameras record (ADR-0018, amendment 2026-12-26, point 6).
+type PutOffUpdate struct {
+	Version string    `json:"version"`
+	Reason  string    `json:"reason"` // starting | no_answer | disk | held
+	Until   time.Time `json:"until"`  // the next try is no later
+}
+
+// LastUpdate is the updater's last update.applied, update.rolled_back or
+// update.not_rolled_back.
 type LastUpdate struct {
 	Action string    `json:"action"`
 	From   string    `json:"from"`
 	To     string    `json:"to"`
 	At     time.Time `json:"at"`
+	// Cameras are those a rollback was for (ADR-0018, amendment 2026-12-26);
+	// none when the new version died, never answered, or an older updater ran.
+	Cameras []update.MissingCamera `json:"cameras,omitempty"`
+	// NotCompared: the version before did not work (crashing, no_answer or
+	// waits_for_disk), so
+	// this one was kept without comparing cameras.
+	NotCompared string `json:"not_compared,omitempty"`
+	// Reason is why a version that does not run well stays (update.not_rolled_back):
+	// not_written, no_version, or what the version before did, crashing or no_answer.
+	Reason string `json:"reason,omitempty"`
 }
 
 // updaterState says whether hive-updater updates this hive and, if not,
@@ -172,33 +208,68 @@ func (a *api) writeUpdateStatus(w http.ResponseWriter, r *http.Request, u *Updat
 
 // updateReports reads what hive-updater reported about this hive.
 func (a *api) updateReports(ctx context.Context) (UpdateReports, error) {
-	recent, err := a.d.Store.Actions().RecentOf(ctx, []string{"update.applied", "update.rolled_back", "update.available", "update.needs_package"}, 100)
+	recent, err := a.d.Store.Actions().RecentOf(ctx, []string{"update.applied", "update.rolled_back", "update.not_rolled_back", "update.available", "update.needs_package", "update.put_off", "watchdog.restarted", "watchdog.gave_up"}, 100)
 	if err != nil {
 		return UpdateReports{}, err
 	}
-	return reported(a.d.Version, recent), nil
+	return reported(a.d.Version, recent, time.Now()), nil
+}
+
+// WaitingReports is what hive-updater reported to a hive that waits for its data
+// disk, read from the updater's journal: the action log is on that disk. What
+// was put off is so for as long as the hive waits, whenever that was reported.
+func WaitingReports(running string, entries []journal.Entry) *UpdateReports {
+	if len(entries) == 0 {
+		return nil
+	}
+	recent := make([]store.Action, 0, len(entries))
+	for _, e := range slices.Backward(entries) {
+		raw, _ := json.Marshal(e.Data)
+		recent = append(recent, store.Action{Action: e.Kind, At: e.At, Details: raw})
+	}
+	out := reported(running, recent, time.Time{})
+	return &out
 }
 
 // reported reads what hive-updater reported (newest first): the version
 // waiting and the one that needs a package, each newer than what runs and
-// not rolled back since, and the last update or rollback. running is how
+// not rolled back since, the last update or rollback, and an update put off
+// after it whose next try is still to come. running is how
 // the hive names itself, "0.1.6 (abc1234, 2026-11-08T10:00:00Z)": the
 // version is its first word. A name that is not a release version (a local
 // or snapshot build) compares as the oldest, so it is shown every offer.
-func reported(running string, recent []store.Action) UpdateReports {
+func reported(running string, recent []store.Action, now time.Time) UpdateReports {
 	release, _, _ := strings.Cut(running, " ")
 	cur, _ := update.ParseVersion(release)
-	var out UpdateReports
+	out := UpdateReports{LastRestart: lastRestart(recent)}
 	rolledBack := map[string]bool{}
+	over := false // a put off update further back is no longer the last word
 	for _, a := range recent {
-		var d struct{ From, To, Offered string }
+		var d struct {
+			From, To, Offered string
+			Cameras           []update.MissingCamera
+			Reason            string
+			NotCompared       string `json:"not_compared"`
+			Until             time.Time
+		}
 		_ = json.Unmarshal(a.Details, &d)
 		switch a.Action {
+		case "update.not_rolled_back":
+			over = true
+			if out.Last == nil {
+				out.Last = &LastUpdate{Action: a.Action, From: d.From, To: d.To, At: a.At, Reason: d.Reason}
+			}
 		case "update.applied", "update.rolled_back":
+			over = true
 			rolledBack[d.To] = rolledBack[d.To] || a.Action == "update.rolled_back"
 			if out.Last == nil {
-				out.Last = &LastUpdate{Action: a.Action, From: d.From, To: d.To, At: a.At}
+				out.Last = &LastUpdate{Action: a.Action, From: d.From, To: d.To, At: a.At, Cameras: d.Cameras, NotCompared: d.NotCompared}
 			}
+		case "update.put_off":
+			if !over && d.Until.After(now) && newestOffer("", d.Offered, cur, nil) != "" {
+				out.PutOff = &PutOffUpdate{Version: d.Offered, Reason: d.Reason, Until: d.Until}
+			}
+			over = true
 		case "update.available":
 			out.Available = newestOffer(out.Available, d.Offered, cur, rolledBack)
 		case "update.needs_package":
@@ -206,6 +277,26 @@ func reported(running string, recent []store.Action) UpdateReports {
 		}
 	}
 	return out
+}
+
+// lastRestart is the newest restart of a hive that stood still, and whether
+// hive-updater has stopped restarting it since.
+func lastRestart(recent []store.Action) *WatchdogRestart {
+	gaveUp := false
+	for _, a := range recent {
+		switch a.Action {
+		case "watchdog.gave_up":
+			gaveUp = true
+		case "watchdog.restarted":
+			var d struct {
+				Why, Part string
+				Silent    int `json:"silent_s"`
+			}
+			_ = json.Unmarshal(a.Details, &d)
+			return &WatchdogRestart{At: a.At, Why: d.Why, Part: d.Part, Seconds: d.Silent, GaveUp: gaveUp}
+		}
+	}
+	return nil
 }
 
 // newestOffer keeps the offer already found, else takes offered when it is

@@ -87,6 +87,15 @@ gezählt wird, und schalten Sie *intelligente Codecs* wie H.264+ oder H.265+
 aus. Die Personenerkennung
 [braucht das](#personenerkennung-und-das-video-der-kamera).
 
+Geben Sie auch dem **Hauptstream** ein I-Frame-Intervall: 2 bis 4 Sekunden sind
+gut, 10 sind in Ordnung. Um einen Moment einer Aufnahme zu zeigen, braucht die
+App jedes Bild seit dem letzten I-Frame davor. Bei langen Intervallen dauert
+jeder Sprung auf der Zeitleiste länger, und wenn diese Bilder zusammen mehr als
+etwa 150 MB groß sind (bei 8 Mbit/s zweieinhalb Minuten, bei 50 Mbit/s 24
+Sekunden), nimmt Chrome sie nicht an und die App meldet, dass die Keyframes zu
+weit auseinander liegen. Verloren ist nichts: Ein
+[Export](live-and-archive.md#export) dieses Moments funktioniert.
+
 ## Einschalten, bearbeiten, entfernen
 
 - **Aktiv** (*Ausschalten* / *Einschalten* an der geöffneten Kamera) heißt,

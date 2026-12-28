@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -264,4 +265,28 @@ func whepReceive(t *testing.T, ctx context.Context, whepURL string, n int) int {
 		}
 	}
 	return count
+}
+
+// #294: the question whether the engine lives is asked every 10 s for as long as it runs.
+// A path that it does not know would be a line in its log each time, and an engine whose
+// log waits for its disk would not answer.
+func TestTheQuestionLeavesNothingInTheEnginesLog(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	ports, work := testports.Get(t, 2), t.TempDir()
+	eng, err := video.NewMediaMTX(video.MediaMTXConfig{Host: "127.0.0.1", APIPort: ports[0], WebRTCPort: ports[1], ArchiveDir: t.TempDir(), WorkDir: work})
+	requireTools(t, err)
+	t.Cleanup(func() { _ = eng.Stop() })
+	if err := eng.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := eng.Answers(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(work, "mediamtx.log")); err != nil || len(raw) != 0 {
+		t.Errorf("%v, in the log:\n%s", err, raw)
+	}
 }

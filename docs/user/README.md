@@ -16,7 +16,8 @@ watching on your own network, and exporting clips locally.
 
 1. **Create an account.** Open the app, choose *Create account*, enter your e-mail and
    a password of at least 10 characters. A 6-digit code arrives by e-mail;
-   enter it on the next page, then sign in.
+   enter it on the next page, then sign in. If it does not arrive, choose
+   *Send the code again* there.
 2. **Install a hive** on the computer that will record. Follow
    [Installing a hive](install-hive.md). At the end you run `hive claim`,
    which prints a code like `7K3M-Q2XD`.

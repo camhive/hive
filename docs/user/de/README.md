@@ -18,7 +18,8 @@ Aufnahme, Ansehen im eigenen Netz und lokaler Export von Clips.
 1. **Konto erstellen.** Öffnen Sie die App, wählen Sie *Konto erstellen* und
    geben Sie Ihre E-Mail-Adresse und ein Passwort mit mindestens 10 Zeichen
    ein. Ein 6-stelliger Code kommt per E-Mail; geben Sie ihn auf der nächsten
-   Seite ein und melden Sie sich dann an.
+   Seite ein und melden Sie sich dann an. Kommt er nicht an, wählen Sie dort
+   *Code erneut senden*.
 2. **Hive installieren** auf dem Computer, der aufzeichnen soll. Folgen Sie
    [Hive installieren](install-hive.md). Am Ende führen Sie `hive claim` aus;
    der Befehl zeigt einen Code wie `7K3M-Q2XD` an.

@@ -77,8 +77,8 @@ func TestTheArchiveKeyOpensLockedAfterARestart(t *testing.T) {
 	}
 }
 
-// One sealing pass seals closed segments while encryption is on, and
-// nothing while it is off.
+// The sealing passes seal closed segments while encryption is on (the second
+// that finds one unchanged), and nothing while it is off.
 func TestASealingPassRunsOnlyWhileEncryptionIsOn(t *testing.T) {
 	ctx := context.Background()
 	root, log := t.TempDir(), slog.New(slog.DiscardHandler)
@@ -89,23 +89,32 @@ func TestASealingPassRunsOnlyWhileEncryptionIsOn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	newest := filepath.Join(dir, "2026-11-16_08-02-00-000000_Z.mp4")
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hive.db"), make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
 	vault := archivekey.New(t.TempDir())
-	idx := archive.NewIndex(st, archive.WithOpener(vault.OpenSegment))
+	now := time.Now()
+	idx := archive.NewIndex(st, archive.WithOpener(vault.OpenSegment), archive.WithClock(func() time.Time { return now }))
 	exports := export.NewManager(t.TempDir(), nil, st.Exports(), export.WithVault(vault))
 
-	sealOnce(ctx, vault, idx, root, exports, func(error) {}, log)
+	passes := func() {
+		for range 2 {
+			sealOnce(ctx, vault, idx, root, exports, func(error) {}, log)
+			record(t, newest)
+			now = now.Add(sealEvery)
+		}
+	}
+	passes()
 	if sealed := countSealedIn(t, dir); sealed != 0 {
 		t.Fatalf("sealed %d with encryption off", sealed)
 	}
 	if err := vault.Enable(testPassphrase); err != nil {
 		t.Fatal(err)
 	}
-	sealOnce(ctx, vault, idx, root, exports, func(error) {}, log)
+	passes()
 	if sealed := countSealedIn(t, dir); sealed != 1 {
 		t.Fatalf("sealed %d, want the closed one (the newest is being written)", sealed)
 	}
@@ -123,6 +132,7 @@ func TestAHiveThatStopsReportsNoSealingFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	newest := filepath.Join(dir, "2026-11-16_08-02-00-000000_Z.mp4")
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "hive.db"), make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +141,8 @@ func TestAHiveThatStopsReportsNoSealingFailure(t *testing.T) {
 	if err := vault.Enable(testPassphrase); err != nil {
 		t.Fatal(err)
 	}
-	idx := archive.NewIndex(st, archive.WithOpener(vault.OpenSegment))
+	now := time.Now()
+	idx := archive.NewIndex(st, archive.WithOpener(vault.OpenSegment), archive.WithClock(func() time.Time { return now }))
 	exports := export.NewManager(t.TempDir(), nil, st.Exports(), export.WithVault(vault))
 	_ = st.Close() // as a stop leaves it, and every pass now fails
 	pass := func(ctx context.Context) (failures int, logged string) {
@@ -140,13 +151,31 @@ func TestAHiveThatStopsReportsNoSealingFailure(t *testing.T) {
 		return failures, log.String()
 	}
 
-	if failures, logged := pass(context.Background()); failures == 0 || logged == "" {
+	pass(context.Background()) // the first look at the segments
+	record(t, newest)
+	now = now.Add(sealEvery)
+	if failures, logged := pass(context.Background()); failures != 2 || logged == "" { // segments and exports
 		t.Fatalf("a pass that fails while the hive runs: %d failures, log %q", failures, logged)
 	}
 	stopped, stop := context.WithCancel(context.Background())
 	stop()
 	if failures, logged := pass(stopped); failures != 0 || logged != "" {
 		t.Fatalf("a stop reported %d failures and logged %q", failures, logged)
+	}
+}
+
+// record writes on in a segment, as the engine does in the newest one.
+func record(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("footage"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

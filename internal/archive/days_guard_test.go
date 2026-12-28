@@ -54,6 +54,7 @@ func TestFilingRunsWhenThereCanBeSomethingToFile(t *testing.T) {
 	stream := filepath.Join(root, "cam_a", "main")
 	writeSegment(t, filepath.Join(stream, formatFileTime(t0)+".mp4"), 1)
 	writeSegment(t, filepath.Join(stream, formatFileTime(t0.Add(2*time.Hour))+".mp4"), 1)
+	watched(t, idx, root)
 	began := clock
 	idx.pass(ctx, root, began)
 	if !exists(filepath.Join(stream, "2026-11-09", formatFileTime(t0)+".mp4")) {
@@ -104,6 +105,7 @@ func TestFilingNeverMovesASegmentStillWritten(t *testing.T) {
 	if err := os.Chtimes(writing, now, now); err != nil { // the engine writes it now
 		t.Fatal(err)
 	}
+	watched(t, idx, root, writing)
 	if _, err := idx.Reconcile(ctx, root); err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +139,7 @@ func TestRefreshReadsEverythingHourly(t *testing.T) {
 	idx.now = func() time.Time { return clock }
 	root := t.TempDir()
 	thirtyDays(t, root)
+	watched(t, idx, root)
 	if _, err := idx.Refresh(ctx, root); err != nil { // the first one reads everything
 		t.Fatal(err)
 	}
@@ -163,26 +166,27 @@ func TestSealingReadsEverythingHourly(t *testing.T) {
 	idx.now = func() time.Time { return clock }
 	root := t.TempDir()
 	thirtyDays(t, root)
+	watched(t, idx, root)
 	key := newKey(t)
-	later := time.Now().Add(time.Hour)
-	if _, err := idx.Seal(ctx, root, key.Recipient(), later); err != nil {
+	if _, err := sealTwice(ctx, idx, root, key.Recipient()); err != nil {
 		t.Fatal(err)
 	}
 	day := filepath.Join(root, "cam_a", "main", "2026-11-12")
 	ago := time.Now().Add(-time.Hour)
 	_ = os.Chtimes(day, ago, ago)
 	clock = clock.Add(time.Minute)
-	if _, err := idx.Seal(ctx, root, key.Recipient(), later); err != nil { // remembers the day as sealed
+	if _, err := sealTwice(ctx, idx, root, key.Recipient()); err != nil { // remembers the day as sealed
 		t.Fatal(err)
 	}
 	writeSegment(t, filepath.Join(day, formatFileTime(time.Date(2026, 11, 12, 20, 0, 0, 0, time.UTC))+".mp4"), 1)
 	_ = os.Chtimes(day, ago, ago)
 	clock = clock.Add(time.Minute)
-	if n, err := idx.Seal(ctx, root, key.Recipient(), later); err != nil || n != 0 {
+	if n, err := sealTwice(ctx, idx, root, key.Recipient()); err != nil || n != 0 {
 		t.Fatalf("Seal = %d, %v; want the unchanged day left unread", n, err)
 	}
 	clock = clock.Add(FullEvery)
-	if n, err := idx.Seal(ctx, root, key.Recipient(), later); err != nil || n != 1 {
+	watched(t, idx, root)
+	if n, err := sealTwice(ctx, idx, root, key.Recipient()); err != nil || n != 1 {
 		t.Fatalf("Seal = %d, %v; want the plain segment sealed by the hourly full read", n, err)
 	}
 }
@@ -201,10 +205,11 @@ func TestSealingRereadsADayWithAPlainSegmentLeft(t *testing.T) {
 	ago := now.Add(-time.Hour)
 	_ = os.Chtimes(day, ago, ago)
 	key := newKey(t)
-	if n, err := idx.Seal(ctx, root, key.Recipient(), now); err != nil || n != 0 {
+	if n, err := sealTwice(ctx, idx, root, key.Recipient()); err != nil || n != 0 {
 		t.Fatalf("Seal = %d, %v; want the open segment left", n, err)
 	}
-	if n, err := idx.Seal(ctx, root, key.Recipient(), now.Add(time.Hour)); err != nil || n != 1 {
+	tick(idx, time.Hour)
+	if n, err := sealTwice(ctx, idx, root, key.Recipient()); err != nil || n != 1 {
 		t.Fatalf("Seal = %d, %v; want it sealed once closed", n, err)
 	}
 }

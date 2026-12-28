@@ -427,14 +427,8 @@ func TestAMissingPictureIsNoErrorForTheEvent(t *testing.T) {
 		h := newHouse(t, func(h *house) { h.putErr = archive.ErrNoFootage })
 		m := h.motion("gate")
 		h.found(m, time.Now(), 0.8, "no footage")
-		if strings.Contains(h.log.String(), "level=WARN") {
-			t.Errorf("no footage at that time is normal, not worth a warning:\n%s", &h.log)
-		}
 		h.set(func() { h.putErr = errors.New("no space left on device") })
 		h.found(m, time.Now(), 0.81, "disk full")
-		if !strings.Contains(h.log.String(), "no space left") {
-			t.Errorf("a full disk must be in the log:\n%s", &h.log)
-		}
 		h.set(func() { h.putErr = nil })
 		h.found(m, time.Now(), 0.9, "") // it did not fit
 		h.found(m, time.Now(), 0.6, "some")
@@ -448,6 +442,73 @@ func TestAMissingPictureIsNoErrorForTheEvent(t *testing.T) {
 			t.Fatalf("pictures %v", got)
 		}
 	})
+}
+
+// An Event that stays without a picture is one warning in the log, however
+// many Decisions failed, when no better picture can come any more; it says
+// when the person was seen and why there is none (issue 268). The archive's
+// reason wins over a Decision that had no picture.
+func TestAnEventWithoutAPictureSaysWhy(t *testing.T) {
+	noFootage := fmt.Errorf("%w: the last recording before 18:40:00 ends at 18:30:00", archive.ErrNoFootage)
+	diskFull := errors.New("no space left on device")
+	for _, c := range []struct {
+		name     string
+		putErr   error
+		pictures []string // of the Decisions, 3 s apart
+		reason   string   // empty: no warning
+	}{
+		{"no footage of its time", noFootage, []string{"1", "2", "3", "4", "5"}, "ends at 18:30:00"},
+		{"a disk that takes none", diskFull, []string{"1", "2", "3", "4", "5"}, "no space left"},
+		{"the detector gave none", nil, []string{"", ""}, "the detector gave no picture"},
+		{"no footage, then no picture", noFootage, []string{"1", ""}, "ends at 18:30:00"},
+		{"no picture, then no footage", noFootage, []string{"", "2"}, "ends at 18:30:00"},
+		{"stored", nil, []string{"1", ""}, ""},
+	} {
+		for _, stopped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stopped %v", c.name, stopped), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					h := newHouse(t, func(h *house) { h.putErr = c.putErr })
+					h.motion("yard") // nobody in it
+					pass(time.Second)
+					m := h.motion("gate")
+					seen := time.Now()
+					for n, picture := range c.pictures {
+						h.found(m, time.Now(), 0.5+float64(n)/20, picture)
+						pass(3 * time.Second)
+					}
+					if strings.Contains(h.log.String(), "level=WARN") {
+						t.Fatalf("a better picture may still come:\n%s", &h.log)
+					}
+					if stopped {
+						h.stop()
+					} else {
+						h.still(m, time.Now())
+						pass(5 * time.Minute)
+					}
+					var lines []string
+					for line := range strings.Lines(h.log.String()) {
+						if strings.Contains(line, "level=WARN") {
+							lines = append(lines, line)
+						}
+					}
+					if c.reason == "" {
+						if len(lines) != 0 {
+							t.Fatalf("it has a picture: %q", lines)
+						}
+						return
+					}
+					if len(lines) != 1 {
+						t.Fatalf("%d warnings, want 1:\n%s", len(lines), &h.log)
+					}
+					for _, want := range []string{"a person without a picture", "camera=gate", fmt.Sprintf("event=%d", h.onePerson("gate").ID), " at=" + seen.Format("2006-01-02T15:04:05.000Z07:00"), c.reason} {
+						if !strings.Contains(lines[0], want) {
+							t.Errorf("no %q in %s", want, lines[0])
+						}
+					}
+				})
+			})
+		}
+	}
 }
 
 // After a crash in the middle of an episode the Event is closed as every

@@ -266,7 +266,7 @@ Festplatte.
 
 | Befehl | Wirkung |
 |---|---|
-| `hive status` | `running`, `stopped` oder `unknown`, dann was der laufende Hive meldet: seine Version, das letzte Update oder die letzte Zurücknahme, die angebotene Version, ob dieser Befehl älter ist als der Hive, und eine Zeile `lan: https://<address>:<port>` pro lokaler Adresse (um den Hive [ohne Internet](connection.md#ohne-internet-den-hive-über-seine-adresse-öffnen) zu öffnen). Endet mit 0, ob ein Hive antwortet oder nicht, mit 1 nur, wenn der Dienststatus nicht lesbar ist; Skripte lesen die erste Zeile |
+| `hive status` | `running`, `stopped` oder `unknown`, dann was der laufende Hive meldet: seine Version, das letzte Update oder die letzte Zurücknahme, die angebotene Version, ob dieser Befehl älter ist als der Hive, ob seine [Video-Engine neu gestartet wurde](troubleshooting.md#die-video-engine-wurde-von-selbst-neu-gestartet), und eine Zeile `lan: https://<address>:<port>` pro lokaler Adresse (um den Hive [ohne Internet](connection.md#ohne-internet-den-hive-über-seine-adresse-öffnen) zu öffnen). Endet mit 0, ob ein Hive antwortet oder nicht, mit 1 nur, wenn der Dienststatus nicht lesbar ist; Skripte lesen die erste Zeile |
 | `hive start` / `stop` / `restart` | Den Dienst steuern |
 | `hive install` / `uninstall` | Den Dienst einrichten oder entfernen; Aufnahmen bleiben erhalten, unter Linux auch der Systembenutzer `camhive-detect`, den `install` anlegt. Der Dienst startet `hive-updater`, der den Hive startet (siehe Aktualisieren) |
 | `hive run` | Im Vordergrund laufen (zum Ausprobieren) |
@@ -298,7 +298,8 @@ englisch).
 ## Aktualisieren
 
 Der Dienst startet `hive-updater`, einen kleinen Prozess, der den Hive startet,
-ihn neu startet, wenn er stoppt, und signierte Updates installiert. Eine neue
+ihn neu startet, wenn er stoppt oder
+[hängt](troubleshooting.md#der-hive-wurde-von-selbst-neu-gestartet), und signierte Updates installiert. Eine neue
 Version läuft neben der alten; ist sie nicht innerhalb von fünf Minuten gesund
 (der Hive antwortet und jede Kamera, die vorher aufgezeichnet hat, zeichnet
 wieder auf), kehrt der Updater von selbst zur alten Version zurück und versucht
@@ -346,7 +347,8 @@ erscheinen im Aktivitätsprotokoll.
 installiert innerhalb des Fensters. Das Aktivitätsprotokoll des Hives zeigt
 `update.available`, wenn eine neue Version gefunden wurde, `update.applied`,
 wenn sie läuft, und `update.rolled_back`, wenn die neue Version nicht gesund
-war; das Dienstprotokoll schreibt `hive started ... version=` mit der laufenden
+war (`update.not_rolled_back`, wenn der Hive nicht zurückkehren konnte; *Updates*
+nennt den Grund); das Dienstprotokoll schreibt `hive started ... version=` mit der laufenden
 Version. Der `hive`-Befehl, den Sie eintippen, ist das Programm, das das Paket
 installiert hat; der Updater startet seine eigene Kopie der neueren Version,
 daher können die beiden sich unterscheiden. Beide Befehle fragen den laufenden
@@ -355,22 +357,28 @@ Hive über seine lokale API (`listen_addr`):
 ```
 $ hive status
 running
-hive: 0.1.6 (a73f337, 2026-11-15)
+hive: 0.1.6 (a73f337ca539, 2026-11-15)
 last update: 0.1.5 -> 0.1.6, applied 2026-11-16 03:12 +01:00
 update on offer: 0.1.7
-this command: 0.1.5 (0af03ce), older than the running hive; hive-updater runs its own copy
+this command: 0.1.5 (0af03ceebac1), older than the running hive; hive-updater runs its own copy
 lan: https://192.168.1.23:16443
 
 $ hive version
-camhive-hive 0.1.5 (0af03ce) (this binary)
-running hive: 0.1.6 (a73f337, 2026-11-15)
-this command: 0.1.5 (0af03ce), older than the running hive; hive-updater runs its own copy
+camhive-hive 0.1.5 (0af03ceebac1) (this binary)
+built from: https://github.com/camhive/hive/commit/0af03ceebac1
+how to check a release: https://github.com/camhive/hive/blob/main/BUILD.md
+running hive: 0.1.6 (a73f337ca539, 2026-11-15)
+this command: 0.1.5 (0af03ceebac1), older than the running hive; hive-updater runs its own copy
 ```
 
-`last update` zeigt `rolled_back`, wenn die neue Version nicht gesund war;
+`last update` zeigt `rolled_back`, wenn die neue Version nicht gesund war, mit
+einer Zeile für jede [Kamera, die der Grund
+war](#wenn-der-hive-zur-alten-version-zurückkehrt);
 `needs a package install` nennt eine Version, die der Updater nicht selbst
 installieren kann. Ein älterer Befehl schadet nicht: Installieren Sie das neue
-Paket, wenn es erscheint, oder ignorieren Sie es.
+Paket, wenn es erscheint, oder ignorieren Sie es. `built from` nennt den
+öffentlichen Quellcode dieses Programms; die Seite darunter beschreibt (auf
+Englisch), wie Sie eine Version nachbauen und mit unserer vergleichen.
 `hive: not answering on 127.0.0.1:16016` bedeutet, dass dort kein Hive läuft
 (gestoppt oder startet noch). Ohne Leserecht für `hive.yaml` melden die Befehle
 `hive.yaml not readable, tried the default 127.0.0.1:16016` und fragen dort;
@@ -411,3 +419,55 @@ neue Version ohne den Detektor.
   Archiv: Eine Mischung zweier Versionen wird nicht übernommen, und der Hive
   läuft mit der bisherigen Version weiter (in seinen Aktivitäten steht „Update
   abgelehnt“).
+
+### Wenn ein Update wartet
+
+Nach einem Start läuft der Hive 5 Minuten, bevor ein Update installiert wird, auch
+eines, das Sie angefordert haben. Erst dann ist bekannt, welche Kameras aufnehmen,
+und eine neue Version, die eine davon stört, fällt auf. Sie müssen es nicht noch
+einmal anfordern; *Updates* in der App und `hive status` sagen, wann es
+weitergeht.
+
+Ein Update wartet auch, solange die Festplatte mit den Daten des Hives fehlt.
+`hive status` sagt das; die App erreicht den Hive dann nicht. Das Update wird
+erneut versucht, sobald die Festplatte wieder da ist.
+
+Ein Hive, der nicht funktioniert, bekommt das Update trotzdem: Vielleicht
+repariert es ihn. Das ist ein Hive, der immer wieder abbricht, seinem Updater zwei
+bis drei Stunden lang nicht antwortet oder einen Tag lang auf die Festplatte mit
+seinen Daten wartet. Außer im manuellen Modus kommt es spätestens im nächsten
+Update-Fenster. Die Kameras werden dann nicht verglichen; *Updates* und
+`hive status` sagen das. Prüfen Sie, ob Ihre Kameras aufnehmen.
+
+### Wenn der Hive zur alten Version zurückkehrt
+
+Der Hive behält eine neue Version, wenn jede Kamera, die vor dem Update
+aufgenommen hat, innerhalb von 5 Minuten wieder aufnimmt. Sonst kehrt er zur
+alten Version zurück und versucht die neue nicht noch einmal; die nächste
+Version versucht er wie gewohnt. *Updates* in der App und `hive status` nennen
+die Kameras, die gefehlt haben, und was die neue Version gesehen hat, zum
+Beispiel „Der Hive erreicht die Kamera, bekommt aber kein Video“. Nennen sie
+keine Kamera, ist die neue Version nicht gestartet oder hat nicht geantwortet,
+oder der Hive konnte nur vergleichen, wie viele Kameras vorher und nachher
+aufgenommen haben.
+
+Auch eine Kamera, die in diesen Minuten zufällig ohne Strom oder ausgeschaltet
+war, zählt. War es nur das, warten Sie auf die nächste Version, oder installieren
+Sie das Paket von dieser.
+
+Manche Kameras lehnt der Hive absichtlich ab, um die Anmeldung der Kamera zu
+schützen: eine, die ihn an eine andere Adresse verweist, oder eine, die ihr
+Passwort unverschlüsselt verlangt, obwohl sie das vorher nicht getan hat. Bringt
+eine neue Version eine neue Regel dieser Art mit, hält die Kamera, die sie
+ablehnt, das Update nicht auf. Die Kamera ist nach dem Update offline, und ihre
+Seite sagt, [warum und was zu tun
+ist](cameras.md#warum-eine-kamera-offline-ist). Hat die alte Version dieselbe
+Regel, kehrt der Hive zurück, und *Updates* sagt das bei der Kamera: Entweder
+wendet die neue Version die Regel falsch an, oder die Kamera hat sich während des
+Updates geändert. Sehen Sie dann zuerst nach der Kamera; nimmt sie auf, warten Sie
+auf die nächste Version.
+
+Dafür muss der Hive aus einem Paket oder Archiv installiert sein, das neuer als
+v0.1.13 ist; Updates allein bringen es nicht. Eine ältere Installation kehrt für
+jede Kamera zurück, die die neue Version ablehnt, und nennt keine: Installieren
+Sie das aktuelle Paket einmal.

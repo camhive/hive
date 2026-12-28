@@ -70,8 +70,10 @@ export function HivePage({ peer, playerDeps }: { peer?: PeerFactory; playerDeps?
   const others = all.filter((c) => c !== open);
   const day = search.day ?? dayKey(new Date());
   const go = (s: HiveSearch) => void nav({ to: "/hives/$id", params: { id: hive.id }, search: s });
-  const openCamera = (c: HiveCamera) => go({ camera: c.id });
-  const openRecordings = (c: HiveCamera) => go({ camera: c.id, view: "recordings" });
+  // The opened camera is at the top of the page, the tile it was opened from may be far below.
+  const openAtTop = (s: HiveSearch) => { go(s); document.documentElement.scrollTop = 0; };
+  const openCamera = (c: HiveCamera) => openAtTop({ camera: c.id });
+  const openRecordings = (c: HiveCamera) => openAtTop({ camera: c.id, view: "recordings" });
   const pick = (l: Layout) => { setLayout(l); writeLayout(l); };
   const healthOf = (c: HiveCamera) => health.data?.find((h) => h.camera === c.id);
 

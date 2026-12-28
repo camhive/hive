@@ -84,6 +84,7 @@ func TestRealHiveUpdatesAndABrokenBuildRollsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CAMHIVE_DATA_DIR", data)
+	t.Setenv("CAMHIVE_UPDATER_DIR", t.TempDir()) // the hive reads the journal there
 
 	v90, v91, v92 := t.TempDir(), t.TempDir(), t.TempDir()
 	buildHive(t, v90, "0.1.90")
@@ -123,7 +124,7 @@ func TestRealHiveUpdatesAndABrokenBuildRollsBack(t *testing.T) {
 		},
 		Hive: "hv_e2e", Updater: v(t, "0.1.90"),
 		Logger:     slog.New(slog.NewTextHandler(lockedWriter{&mu, &logs}, nil)),
-		CheckEvery: time.Hour, HealthTimeout: 60 * time.Second, Poll: 250 * time.Millisecond, Restart: time.Second,
+		CheckEvery: time.Hour, HealthTimeout: 60 * time.Second, Poll: 250 * time.Millisecond, Restart: time.Second, Settle: 5 * time.Second,
 		Report: func(kind string, _ map[string]any) { mu.Lock(); events = append(events, kind); mu.Unlock() },
 	})
 	runCtx, stop := context.WithCancel(ctx)

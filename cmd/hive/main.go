@@ -228,6 +228,7 @@ func (p *program) start(ctx context.Context) error {
 		return err
 	}
 	p.log, p.closeLog = logger, closeLog
+	keepGoroutines(p.paths.Logs, logger)
 	id, domains := effectiveIdentity(p.paths, key.Public().(ed25519.PublicKey))
 	if firstRun || created {
 		p.log.Info("first run", "hive_id", id, "data_dir", p.paths.Data, "config", p.paths.Config)
@@ -283,7 +284,7 @@ func (p *program) serve(ctx context.Context, app *hiveapp.App, parts *runtimePar
 	if parts.ingest != nil {
 		engine.Go(func() { parts.ingest.Run(ctx) })
 		go parts.index.Run(ctx, parts.archive, recordcheck.IndexInterval)
-		go sealLoop(ctx, parts.vault, parts.index, parts.archive, parts.exports, parts.failedWrite, log.With("component", "archivekey"))
+		go sealLoop(ctx, parts.pulse.Task, parts.vault, parts.index, parts.archive, parts.exports, parts.failedWrite, log.With("component", "archivekey"))
 		go parts.disk.Run(ctx) // #155: at start and every 30 minutes
 		go parts.sweeper.Run(ctx, 5*time.Minute)
 		go parts.health.Run(ctx)

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"filippo.io/age"
+
+	"github.com/camhive/hive/internal/store"
 )
 
 // Thumbnails (ADR-0025 decision 4, #205): the JPEG crop of an Event's
@@ -145,7 +147,7 @@ func (i *Index) PutThumbnail(ctx context.Context, root, camera, stream string, a
 	i.foundDuring()
 	i.place.Lock()
 	defer i.place.Unlock()
-	if _, err := statSegment(seg); err != nil {
+	if err := i.notDeleted(ctx, seg, at); err != nil {
 		return err
 	}
 	if err := writeThumbnail(thumbnailPath(seg, event), jpeg, to); err != nil {
@@ -153,6 +155,27 @@ func (i *Index) PutThumbnail(ctx context.Context, root, camera, stream string, a
 	}
 	if err := removeReplaced(earlier, seg, event); err != nil {
 		return fmt.Errorf("archive: replaced thumbnail: %w", err)
+	}
+	return nil
+}
+
+// notDeleted is ErrNoFootage when seg is gone, or when at is in a range the
+// owner is deleting (ADR-0016): the recording of it may be gone and seg, the
+// one before it, which stays, not be known to end before it, and the picture
+// must not lie beside that one. The caller holds place, under which
+// recordings go; the deletion is in the store before the first of them does.
+func (i *Index) notDeleted(ctx context.Context, seg Segment, at time.Time) error {
+	if _, err := statSegment(seg); err != nil {
+		return err
+	}
+	pending, err := i.repo.Pending(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		if p.Camera == seg.Camera && Overlaps(at, at, p.From, p.To) {
+			return fmt.Errorf("%w: the owner deletes the recordings of %s from %s to %s", ErrNoFootage, seg.Camera, instant(p.From), instant(p.To))
+		}
 	}
 	return nil
 }
@@ -172,10 +195,11 @@ func removeReplaced(listed []Thumbnail, seg Segment, event int64) error {
 }
 
 // segmentAt is the segment file of a stream that holds at, or
-// ErrNoFootage. It may be filed, sealed or deleted as soon as it is found.
+// ErrNoFootage, which says what was looked at. It may be filed, sealed or
+// deleted as soon as it is found.
 func (i *Index) segmentAt(ctx context.Context, root, camera, stream string, at time.Time) (Segment, error) {
 	segs, err := NewReader(root, i.open).segments(camera, stream, at, at)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrNoFootage) {
 		return Segment{}, err
 	}
 	next := slices.IndexFunc(segs, func(s Segment) bool { return s.Start.After(at) })
@@ -183,48 +207,117 @@ func (i *Index) segmentAt(ctx context.Context, root, camera, stream string, at t
 		next = len(segs)
 	}
 	if next == 0 {
-		return Segment{}, ErrNoFootage
+		return Segment{}, noFootage(stream, at, segs, next, time.Time{})
 	}
 	seg := segs[next-1]
 	end, err := i.endOf(ctx, seg)
 	if err != nil {
 		return Segment{}, err
 	}
+	// In the hive at is a time.Now (the detector's rule for a keyframe's
+	// time), so against the end that endUnread takes from the pass this
+	// compares monotonic clocks, which a step of the wall clock does not
+	// move; every other end is a wall clock's time.
 	if at.After(end) {
-		return Segment{}, ErrNoFootage
+		return Segment{}, noFootage(stream, at, segs, next, end)
 	}
 	return seg, nil
 }
 
-// endOf is when seg's footage ends: as the index read it from the closed
-// file, otherwise as far as the engine can have written it.
+// noFootage is ErrNoFootage for a stream at a time that none of segs holds:
+// segs[next] is the first that begins after it, and the one before ends at
+// end. A next one that begins in the hive's future tells of a clock that
+// stepped back.
+func noFootage(stream string, at time.Time, segs []Segment, next int, end time.Time) error {
+	name := func(k int) string { return filepath.Base(segs[k].Path) }
+	end = end.Round(time.Millisecond) // endOf gives the last instant
+	switch {
+	case len(segs) == 0:
+		return fmt.Errorf("%w: no recording of the stream %s from two days before %s to a day after", ErrNoFootage, stream, instant(at))
+	case next == 0:
+		return fmt.Errorf("%w: the first recording of the stream %s around %s, %s, begins after it", ErrNoFootage, stream, instant(at), name(0))
+	case next == len(segs):
+		return fmt.Errorf("%w: the last recording of the stream %s before %s, %s, ends at %s", ErrNoFootage, stream, instant(at), name(next-1), instant(end))
+	}
+	return fmt.Errorf("%w: the last recording of the stream %s before %s, %s, ends at %s; the next, %s, begins after it", ErrNoFootage, stream, instant(at), name(next-1), instant(end), name(next))
+}
+
+// instant writes a time for a message.
+func instant(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
+
+// endOf is when seg's footage ends: the last instant of it if that is known,
+// as a deletion that begins where it ends leaves the file (#272). The row says
+// it of a closed file that is as the index read it. A file that has changed
+// since is not judged by its row, also when that says it is closed: a file
+// named ahead of the clock, which stepped back, is the newest of the stream
+// and has the one being written taken for closed (#268).
 func (i *Index) endOf(ctx context.Context, seg Segment) (time.Time, error) {
-	rows, err := i.repo.Range(ctx, seg.Camera, seg.Stream, seg.Start, seg.Start.Add(time.Millisecond))
-	if err != nil {
-		return time.Time{}, err
-	}
-	for _, r := range rows {
-		if r.Start.Equal(seg.Start) && r.Complete && r.Duration > 0 {
-			return r.Start.Add(r.Duration), nil
-		}
-	}
 	st, err := statSegment(seg)
 	if err != nil {
 		return time.Time{}, err
 	}
-	return st.ModTime().Add(writeLag), nil
+	rows, err := i.repo.Range(ctx, seg.Camera, seg.Stream, seg.Start, seg.Start.Add(time.Millisecond))
+	if err != nil {
+		return time.Time{}, err
+	}
+	if k := slices.IndexFunc(rows, func(r store.SegmentRow) bool { return r.Start.Equal(seg.Start) }); k >= 0 {
+		end := i.endBy(seg, &rows[k], st)
+		if rows[k].Complete && end.Equal(seg.Start.Add(rows[k].Duration)) {
+			end = end.Add(-1)
+		}
+		return end, nil
+	}
+	return i.endBy(seg, nil, st), nil
+}
+
+// endBy is endOf for a file that was looked at, and its row (nil: none).
+func (i *Index) endBy(seg Segment, row *store.SegmentRow, st fs.FileInfo) time.Time {
+	switch {
+	case row == nil || row.Bytes != st.Size():
+		return i.endUnread(seg, row != nil, st.ModTime())
+	case row.Complete && row.Duration > 0:
+		return row.Start.Add(row.Duration)
+	}
+	return st.ModTime().Add(writeLag)
+}
+
+// endUnread is when the footage of a file ends that is not as the last pass
+// read it, or has no row (known false): with its last write, if its
+// modification time has moved since the pass and since the file was made. On
+// some file systems it stands still while the file is open (#268), so
+// otherwise the footage may reach to where the next pass will have read it,
+// and no further: when the passes fail, or the file is one the last pass
+// should have seen and has no row of, only its own time is left to go by.
+func (i *Index) endUnread(seg Segment, known bool, modified time.Time) time.Time {
+	written := modified.Add(writeLag)
+	last := i.passed.Load()
+	if last == nil || !known && seg.Start.Before(last.began.Add(-writeLag)) {
+		return written
+	}
+	moves := modified.After(last.began) && modified.After(seg.Start.Add(writeLag))
+	due := last.done.Add(time.Duration(i.every.Load()) + writeLag)
+	if moves || written.After(due) {
+		return written
+	}
+	return due
 }
 
 // statSegment looks at seg's file where it lies now, filed or sealed since
 // it was listed or not; ErrNoFootage when it is gone. It reads no
 // directory and no file.
 func statSegment(seg Segment) (fs.FileInfo, error) {
+	_, st, err := locate(seg)
+	return st, err
+}
+
+// locate is statSegment, and says where the file lies.
+func locate(seg Segment) (string, fs.FileInfo, error) {
 	for _, p := range copiesOf(seg) {
 		if st, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
-			return st, err
+			return p, st, err
 		}
 	}
-	return nil, ErrNoFootage
+	return "", nil, ErrNoFootage
 }
 
 // writeThumbnail writes jpeg at plain, or sealed to to at plain+SealedExt,
@@ -448,6 +541,15 @@ func (r *Reader) Thumbnail(camera, stream string, at time.Time, event int64) ([]
 	if err != nil {
 		return nil, err
 	}
+	var jpeg []byte
+	err = unharmed(r.log, &t.Path, func() (err error) {
+		jpeg, err = r.readThumbnail(t)
+		return err
+	})
+	return jpeg, err
+}
+
+func (r *Reader) readThumbnail(t Thumbnail) ([]byte, error) {
 	f, err := r.openThumbnail(t)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNoThumbnail // deleted since the listing

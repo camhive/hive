@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/camhive/hive/internal/archive"
 	"github.com/camhive/hive/internal/detect"
 	"github.com/camhive/hive/internal/store"
 )
@@ -23,6 +22,8 @@ const (
 	writeIn   = 5 * time.Second  // for one write to the store
 	stopIn    = 5 * time.Second  // for all that waits at the end
 )
+
+var errNoPicture = errors.New("the detector gave no picture")
 
 // eventData is the data of an Object event.
 type eventData struct {
@@ -48,7 +49,8 @@ type episode struct {
 	id       int64     // of the Event; 0: not written
 	written  eventData // as the store has it
 	closed   bool      // its end is written
-	pictured float64   // the score of the stored thumbnail
+	pictured float64   // the score of the stored thumbnail; 0: none
+	lost     error     // why there is no thumbnail: the archive's last reason, else errNoPicture
 
 	waiting detect.Decision // the best with a picture since then, until the Event has its id
 }
@@ -108,6 +110,9 @@ func (r *recorder) run() {
 			message()
 		}
 	}
+	for _, e := range r.episodes {
+		r.unpictured(e)
+	}
 }
 
 // stop ends run once what waits is written, or leaves it behind after stopIn.
@@ -125,7 +130,22 @@ func (r *recorder) settle(now time.Time) {
 	for _, e := range r.episodes {
 		r.save(e)
 	}
-	maps.DeleteFunc(r.episodes, func(_ int64, e *episode) bool { return e.ended && e.settled() && now.After(e.forget) })
+	maps.DeleteFunc(r.episodes, func(_ int64, e *episode) bool {
+		over := e.ended && e.settled() && now.After(e.forget)
+		if over {
+			r.unpictured(e)
+		}
+		return over
+	})
+}
+
+// unpictured tells of an Event that has no thumbnail, once none can come any
+// more: the owner sees a person without a picture, and only the log can say
+// why.
+func (r *recorder) unpictured(e *episode) {
+	if e.id != 0 && e.pictured == 0 {
+		r.log.Warn("a person without a picture", "camera", e.motion.Camera, "event", e.id, "at", e.since, "err", e.lost)
+	}
 }
 
 func (r *recorder) began(motion store.Event, stream string, watched bool) {
@@ -175,8 +195,11 @@ func (r *recorder) found(d detect.Decision) {
 	if d.Score > e.best.Confidence {
 		e.best = eventData{Episode: d.Episode, Class: d.Class, Confidence: d.Score, Box: [4]float64{d.Box.Left, d.Box.Top, d.Box.Right, d.Box.Bottom}}
 	}
-	if len(d.Picture) > 0 && d.Score > max(e.pictured, e.waiting.Score) {
+	switch {
+	case len(d.Picture) > 0 && d.Score > max(e.pictured, e.waiting.Score):
 		e.waiting = d
+	case len(d.Picture) == 0 && e.lost == nil:
+		e.lost = errNoPicture
 	}
 	r.save(e)
 }
@@ -245,8 +268,8 @@ func (r *recorder) writeBest(ctx context.Context, e *episode) (err error) {
 }
 
 // picture stores the waiting picture as the Event's thumbnail, once there is
-// an Event. One that the archive does not take is given up: an Event without
-// a thumbnail is a normal Event.
+// an Event. One that the archive does not take is given up: a better one may
+// follow, and unpictured tells if none did.
 func (r *recorder) picture(e *episode) {
 	d := e.waiting
 	if e.id == 0 || len(d.Picture) == 0 {
@@ -254,12 +277,10 @@ func (r *recorder) picture(e *episode) {
 	}
 	e.waiting = detect.Decision{}
 	err := r.o.Thumbnail(context.Background(), e.motion.Camera, e.stream, d.At, e.id, d.Picture)
-	switch {
-	case err == nil:
+	if err == nil {
 		e.pictured = d.Score
-	case errors.Is(err, archive.ErrNoFootage):
-		r.log.Debug("no thumbnail: no footage of that time", "camera", e.motion.Camera, "event", e.id)
-	default:
-		r.log.Warn("no thumbnail", "camera", e.motion.Camera, "event", e.id, "err", err)
+		return
 	}
+	e.lost = err
+	r.log.Debug("no thumbnail", "camera", e.motion.Camera, "event", e.id, "err", err)
 }

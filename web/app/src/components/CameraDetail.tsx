@@ -7,15 +7,17 @@ import { transport } from "@/lib/transport";
 import { errorMessage } from "@/lib/errors";
 import { streamFor } from "@/lib/reconnect";
 import type { PeerFactory, Signalling } from "@/lib/live";
-import { activityRuns, coverage, dayKey, dayStart, exportCapMinutes, nextRecorded, recordedAt, snapshotName, timelineMarks, useCalendar, useEvents, useExports, useTimeline, withPersons, type ExportJob, type StreamName } from "@/lib/archive";
+import { activityRuns, coverage, dayKey, dayStart, exportCapMinutes, nextRecorded, recordedAt, snapshotName, timelineMarks, useCalendar, useEvents, useExports, useTimeline, withPersons, type ExportJob, type StreamName, type TimelineMark } from "@/lib/archive";
+import { momentOf } from "@/lib/eventRows";
 import { DayStrip } from "@/components/DayStrip";
 import { DeleteRecordings } from "@/components/DeleteRecordings";
-import { ArchivePlayer, DEFAULT_WINDOW_S, type PlayerDeps } from "@/lib/archivePlayer";
+import { ArchivePlayer, DEFAULT_WINDOW_S, isTooMuchVideo, type PlayerDeps } from "@/lib/archivePlayer";
 import { ArchiveSound } from "@/lib/archiveSound";
 import { LiveTile } from "@/components/LiveTile";
 import { PtzPad } from "@/components/PtzPad";
 import { Timeline } from "@/components/Timeline";
 import { EventList } from "@/components/EventList";
+import { PersonStrip } from "@/components/PersonStrip";
 import { CameraAlerts } from "@/components/CameraAlerts";
 import { CameraCareLine } from "@/components/CameraCare";
 import { useCloudReachable } from "@/lib/cloud";
@@ -27,7 +29,7 @@ import { ArchiveLockNotice, focusLockNotice } from "@/components/ArchiveEncrypti
 import { DetectionPaused, type PersonPictures } from "@/components/PersonEvent";
 import { LoginInClear } from "@/components/LoginInClear";
 import { DetectionSourceLine } from "@/components/DetectionSource";
-import { fetchPicture, usePersonDetection } from "@/lib/persons";
+import { fetchPicture, usePersonDetection, type PictureShelf } from "@/lib/persons";
 import { saveBlob } from "@/lib/download";
 
 export type CameraDetailProps = {
@@ -72,6 +74,7 @@ export function CameraDetail({ hive, grant, quality, client, camera, health, sig
     return persons ? withPersons(all, events.data ?? []) : all;
   }, [events.data, persons]);
   const [position, setPosition] = useState<Date | null>(null);
+  const [picked, setPicked] = useState<number | undefined>(undefined); // the person the recording was last played from
   const [playError, setPlayError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -93,7 +96,9 @@ export function CameraDetail({ hive, grant, quality, client, camera, health, sig
   // A 423 can be newer than the state last read (a restart): ask again, and the notice with the unlock appears.
   const relock = () => void qc.invalidateQueries({ queryKey: encryptionKey(hive.id) });
   useEffect(() => { if (locked) setExporting(false); }, [locked]);
+  const shelf = useState<PictureShelf>(() => new Map())[0];
   const pictures: PersonPictures | undefined = persons ? {
+    shelf,
     load: async (event, signal) => {
       const answer = await fetchPicture(hive, grant.token, camera.id, event, signal);
       if (answer.state === "locked") relock();
@@ -106,19 +111,34 @@ export function CameraDetail({ hive, grant, quality, client, camera, health, sig
   } : undefined;
 
   useEffect(() => () => { player.current?.stop(); sound.current?.stop(); }, []);
+  // Opened, the page goes to the timeline and what begins right below it (scroll-mb; live on a phone as
+  // much as leaves the player whole, which takes 32rem). Once: the other stream has a calendar of its
+  // own, and nothing may move the page under the viewer later.
+  const timelineBox = useRef<HTMLDivElement>(null);
+  const placed = useRef(false);
+  useEffect(() => {
+    if (!calendar.data || placed.current) return;
+    placed.current = true;
+    timelineBox.current?.scrollIntoView?.({ block: "nearest" });
+  }, [calendar.data]);
   // Another camera or day: start from a clean player.
   useEffect(() => {
     player.current?.stop();
     sound.current?.stop();
     playing.current = null;
     setPosition(null);
+    setPicked(undefined);
     setPlayError(null);
     setExporting(false);
     setDeleting(false);
   }, [camera.id, day]);
 
-  async function seek(want: Date) {
+  /** Plays from an event: a row of the list, a picture, a person's sign on the timeline. */
+  const pick = (m: TimelineMark) => void seek(momentOf(m), m.person && m.id);
+
+  async function seek(want: Date, person?: number) {
     setMode("archive");
+    setPicked(person);
     const at = nextRecorded(ranges, want);
     if (!at) {
       setPosition(want);
@@ -130,7 +150,7 @@ export function CameraDetail({ hive, grant, quality, client, camera, health, sig
     playing.current = null; // until the new window plays, the video's time is not this window's
     if (!video.current) return;
     player.current ??= new ArchivePlayer(video.current, (path, sig) => transport.fetch(hive, path, { token: grant.token, signal: sig }),
-      { onError: () => setPlayError(t("archive.playbackFailed")), ...playerDeps });
+      { onError: (err) => setPlayError(t(isTooMuchVideo(err) ? "archive.keyframesFarApart" : "archive.playbackFailed")), ...playerDeps });
     const range = recordedAt(ranges, at);
     const duration = Math.min(DEFAULT_WINDOW_S, Math.max(1, Math.floor(((range?.[1] ?? at.getTime() + DEFAULT_WINDOW_S * 1000) - at.getTime()) / 1000)));
     try {
@@ -216,6 +236,7 @@ export function CameraDetail({ hive, grant, quality, client, camera, health, sig
     sound.current?.stop();
     playing.current = null;
     setPosition(null);
+    setPicked(undefined);
     setPlayError(null);
     setExporting(false);
     setMode("live");
@@ -286,7 +307,10 @@ export function CameraDetail({ hive, grant, quality, client, camera, health, sig
         {!live && !position && !playError && !locked && <p className="callout muted text-sm">{t("archive.pickMoment")}</p>}
       </div>
 
-      <Timeline day={day} ranges={ranges} events={marks} position={live ? (day === today ? new Date() : null) : position} onSeek={(at) => void seek(at)} activity={activity} focus={recordings} />
+      <div ref={timelineBox} className={`scroll-mb-20 ${live && pictures && !locked ? "max-sm:scroll-mb-[clamp(5rem,calc(100dvh-32rem),15rem)]" : ""}`}>
+        <Timeline day={day} ranges={ranges} events={marks} position={live ? (day === today ? new Date() : null) : position} onSeek={(at) => void seek(at)} activity={activity} focus={recordings} persons={pictures && { pictures, onPick: pick }} />
+      </div>
+      {pictures && <PersonStrip key={day} marks={marks} pictures={pictures} current={picked} onPick={pick} />}
       {calendar.data && (days.length === 0 ? <p className="muted text-sm">{t("archive.noFootage")}</p> : <DayStrip footage={days} day={day} today={today} onPick={pickDay} />)}
 
       {/* The actions on what is shown, in one row; the stream applies to the timeline, playback and exports. */}
@@ -303,7 +327,7 @@ export function CameraDetail({ hive, grant, quality, client, camera, health, sig
         </span>
       </div>
       {/* After the actions: opened, the event list would push them far below the timeline. */}
-      <EventList marks={marks} onSeek={(at) => void seek(at)} pictures={pictures} />
+      <EventList marks={marks} onPick={pick} pictures={pictures} />
 
       {deleting && owner && client && (
         <div className="card" role="region" aria-label={t("deletion.title")}>

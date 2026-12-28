@@ -133,6 +133,7 @@ func TestFilingMovesAFlatArchiveIntoItsDaysWithoutReadingIt(t *testing.T) {
 		names = append(names, localName(first.Add(time.Duration(k)*10*time.Minute), berlin))
 		writeSegment(t, filepath.Join(stream, names[k]), 2)
 	}
+	watched(t, idx, root)
 	if _, err := idx.Reconcile(ctx, root); err != nil {
 		t.Fatal(err)
 	}
@@ -169,11 +170,11 @@ func TestFilingMovesAFlatArchiveIntoItsDaysWithoutReadingIt(t *testing.T) {
 		}
 	}
 	rep, err := idx.Reconcile(ctx, root)
-	if err != nil || rep.Added+rep.Removed+rep.Updated != 1 { // only the newest, still incomplete, is read again
+	if err != nil || rep.Added+rep.Removed+rep.Updated != 0 {
 		t.Fatalf("reconcile after filing = %+v, %v", rep, err)
 	}
-	if got := c.opened() - read; got != 1 {
-		t.Fatalf("%d files read after filing, want only the newest", got)
+	if got := c.opened() - read; got != 0 {
+		t.Fatalf("%d files read after filing, want none", got)
 	}
 	if n, err := idx.File(ctx); n != 0 || err != nil {
 		t.Fatalf("filing again = %d, %v; want nothing", n, err)
@@ -197,6 +198,7 @@ func TestAMixedTreeIsIndexedFromTheNamesAndFiledByThem(t *testing.T) {
 	for _, p := range paths {
 		writeSegment(t, p, 1)
 	}
+	watched(t, idx, root)
 	if rep, err := idx.Reconcile(ctx, root); err != nil || rep.Added != 4 {
 		t.Fatalf("Reconcile = %+v, %v", rep, err)
 	}
@@ -230,6 +232,7 @@ func TestAnInterruptedFilingIsFinishedByTheNextPass(t *testing.T) {
 		names = append(names, formatFileTime(t0.Add(time.Duration(k)*10*time.Minute))+".mp4")
 		writeSegment(t, filepath.Join(stream, names[k]), 1)
 	}
+	watched(t, idx, root)
 	if _, err := idx.Reconcile(ctx, root); err != nil {
 		t.Fatal(err)
 	}
@@ -247,8 +250,8 @@ func TestAnInterruptedFilingIsFinishedByTheNextPass(t *testing.T) {
 	if got := rowsOf(t, idx)[0]; got.Path != filepath.Join(day, names[0]) || got.Duration != time.Second {
 		t.Fatalf("row = %+v", got)
 	}
-	if got := c.opened() - read; got != 1 { // the newest, still written; not the moved one
-		t.Fatalf("%d files read, want 1", got)
+	if got := c.opened() - read; got != 0 {
+		t.Fatalf("%d files read, want none", got)
 	}
 	if n, err := idx.File(ctx); n != 2 || err != nil {
 		t.Fatalf("File = %d, %v; want the two left", n, err)
@@ -327,6 +330,7 @@ func TestRunFilesOnlyAfterItsWait(t *testing.T) {
 	writeSegment(t, old, 1)
 	writeSegment(t, filepath.Join(stream, formatFileTime(t0.Add(time.Hour))+".mp4"), 1)
 	filed := filepath.Join(stream, "2026-11-09", filepath.Base(old))
+	watched(t, idx, root)
 	began := clock
 	clock = began.Add(15*time.Minute - time.Second)
 	idx.pass(ctx, root, began)
@@ -439,6 +443,7 @@ func TestRefreshReadsOnlyTheDaysThatChanged(t *testing.T) {
 	idx.readDir = dirs.readDir
 	root := t.TempDir()
 	live := thirtyDays(t, root)
+	watched(t, idx, root)
 	if rep, err := idx.Reconcile(ctx, root); err != nil || rep.Added != 182 {
 		t.Fatalf("Reconcile = %+v, %v", rep, err)
 	}
@@ -448,8 +453,8 @@ func TestRefreshReadsOnlyTheDaysThatChanged(t *testing.T) {
 
 	writeSegment(t, live, 3) // the engine wrote on
 	rep, err := idx.Refresh(ctx, root)
-	if err != nil || rep.Updated != 2 || rep.Added+rep.Removed != 0 { // each stream's live segment is read again, as before
-		t.Fatalf("Refresh = %+v, %v; want the live segments updated", rep, err)
+	if err != nil || rep.Updated != 1 || rep.Added+rep.Removed != 0 { // the live segment that did not grow is not read again
+		t.Fatalf("Refresh = %+v, %v; want the live segment updated", rep, err)
 	}
 	if got := dirs.days(); len(got) != 0 {
 		t.Fatalf("Refresh read %v, want no day", got)
@@ -458,6 +463,7 @@ func TestRefreshReadsOnlyTheDaysThatChanged(t *testing.T) {
 	// A file copied into an old day by hand changes that day only.
 	day := filepath.Join(root, "cam_a", "main", "2026-11-12")
 	writeSegment(t, filepath.Join(day, formatFileTime(time.Date(2026, 11, 12, 20, 0, 0, 0, time.UTC))+".mp4"), 1)
+	watched(t, idx, root)
 	later := time.Now().Add(-30 * time.Minute)
 	_ = os.Chtimes(day, later, later)
 	if rep, err := idx.Refresh(ctx, root); err != nil || rep.Added != 1 {
@@ -493,6 +499,7 @@ func TestADayChangedAsItIsReadIsReadAgain(t *testing.T) {
 	stream := filepath.Join(root, "cam_a", "main")
 	writeSegment(t, filepath.Join(stream, "2026-11-09", formatFileTime(t0)+".mp4"), 1) // the day changed just now
 	writeSegment(t, filepath.Join(stream, formatFileTime(t0.Add(time.Hour))+".mp4"), 1)
+	watched(t, idx, root)
 	if _, err := idx.Reconcile(ctx, root); err != nil {
 		t.Fatal(err)
 	}
@@ -522,6 +529,7 @@ func TestADayWithAnUnfilledSegmentIsReadAgain(t *testing.T) {
 	ago := time.Now().Add(-time.Hour)
 	_ = os.Chtimes(filepath.Dir(broken), ago, ago)
 	_ = live
+	watched(t, idx, root)
 	if _, err := idx.Reconcile(ctx, root); err != nil {
 		t.Fatal(err)
 	}
@@ -623,6 +631,7 @@ func TestSealingWorksInTheDayDirectories(t *testing.T) {
 	for k := range 3 {
 		writeSegment(t, filepath.Join(stream, formatFileTime(t0.Add(time.Duration(k)*time.Hour))+".mp4"), 1)
 	}
+	watched(t, idx, root)
 	if _, err := idx.Reconcile(ctx, root); err != nil {
 		t.Fatal(err)
 	}
@@ -630,7 +639,7 @@ func TestSealingWorksInTheDayDirectories(t *testing.T) {
 		t.Fatalf("File = %d, %v", n, err)
 	}
 	key := newKey(t)
-	if n, err := idx.Seal(ctx, root, key.Recipient(), time.Now().Add(time.Hour)); n != 3 || err != nil {
+	if n, err := sealTwice(ctx, idx, root, key.Recipient()); n != 3 || err != nil {
 		t.Fatalf("Seal = %d, %v; want all three", n, err)
 	}
 	rows := rowsOf(t, idx)
@@ -663,9 +672,9 @@ func TestSealingReadsOnlyTheDaysThatChanged(t *testing.T) {
 	idx.readDir = dirs.readDir
 	root := t.TempDir()
 	thirtyDays(t, root)
+	watched(t, idx, root)
 	key := newKey(t)
-	later := time.Now().Add(time.Hour)
-	if n, err := idx.Seal(ctx, root, key.Recipient(), later); err != nil || n != 182 {
+	if n, err := sealTwice(ctx, idx, root, key.Recipient()); err != nil || n != 182 {
 		t.Fatalf("Seal = %d, %v", n, err)
 	}
 	ago := time.Now().Add(-time.Hour)
@@ -677,11 +686,11 @@ func TestSealingReadsOnlyTheDaysThatChanged(t *testing.T) {
 			}
 		}
 	}
-	if _, err := idx.Seal(ctx, root, key.Recipient(), later); err != nil {
+	if _, err := sealTwice(ctx, idx, root, key.Recipient()); err != nil {
 		t.Fatal(err)
 	}
 	dirs.days()
-	if n, err := idx.Seal(ctx, root, key.Recipient(), later); err != nil || n != 0 {
+	if n, err := sealTwice(ctx, idx, root, key.Recipient()); err != nil || n != 0 {
 		t.Fatalf("Seal = %d, %v", n, err)
 	}
 	if got := dirs.days(); len(got) != 0 {
@@ -692,7 +701,8 @@ func TestSealingReadsOnlyTheDaysThatChanged(t *testing.T) {
 	day := filepath.Join(root, "cam_a", "main", "2026-11-12")
 	writeSegment(t, filepath.Join(day, formatFileTime(time.Date(2026, 11, 12, 20, 0, 0, 0, time.UTC))+".mp4"), 1)
 	_ = os.Chtimes(day, ago.Add(time.Minute), ago.Add(time.Minute))
-	if n, err := idx.Seal(ctx, root, key.Recipient(), later); err != nil || n != 1 {
+	watched(t, idx, root)
+	if n, err := sealTwice(ctx, idx, root, key.Recipient()); err != nil || n != 1 {
 		t.Fatalf("Seal = %d, %v; want the copied segment", n, err)
 	}
 	if got := dirs.days(); len(got) != 1 || got[0] != day {

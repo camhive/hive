@@ -2,9 +2,14 @@ package hiveapp_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/camhive/hive/internal/archive"
 	"github.com/camhive/hive/internal/auth"
 	"github.com/camhive/hive/internal/export"
 	"github.com/camhive/hive/internal/hiveapp"
@@ -17,9 +22,13 @@ type deleterFake struct {
 	dry    []bool
 	plan   retention.Plan
 	err    error
+	during func()
 }
 
 func (d *deleterFake) Delete(_ context.Context, sc retention.Scope, dryRun bool) (retention.Plan, error) {
+	if d.during != nil {
+		d.during()
+	}
 	d.scopes, d.dry = append(d.scopes, sc), append(d.dry, dryRun)
 	return d.plan, d.err
 }
@@ -94,6 +103,34 @@ func TestADeletionThatLeavesAThumbnailIsAuditedWithTheCount(t *testing.T) {
 	}
 }
 
+// What is gone is in the audit, also when the owner's connection broke before
+// the answer, and when it was only exports and then the deletion failed (#281).
+func TestADeletionWithoutAReceiptIsAudited(t *testing.T) {
+	ctx, hangUp := context.WithCancel(context.Background())
+	gone := retention.Plan{Cameras: []retention.CameraPlan{{Camera: "cam_1", Segments: 4, Pending: 1}}}
+	for name, tc := range map[string]struct {
+		d       *deleterFake
+		entries int
+	}{
+		"hung up":        {&deleterFake{plan: gone, during: hangUp}, 1},
+		"exports only":   {&deleterFake{plan: retention.Plan{Exports: export.Pruned{Jobs: 2, Bytes: 9}}, err: errors.New("disk")}, 1},
+		"nothing at all": {&deleterFake{err: errors.New("disk")}, 0},
+	} {
+		f := newDeletionAPI(t, tc.d)
+		owner := f.token(t, auth.RoleOwner, "*")
+		req := httptest.NewRequest("POST", "/v0/archive/deletions", strings.NewReader("{}")).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+owner)
+		res := httptest.NewRecorder()
+		f.h.ServeHTTP(res, req)
+		if want := map[bool]int{true: 500, false: 200}[tc.d.err != nil]; res.Code != want {
+			t.Errorf("%s: %d; want %d", name, res.Code, want)
+		}
+		if a := f.do(t, "GET", "/v0/actions", owner, nil); len(a.List) != tc.entries || tc.entries > 0 && a.List[0]["action"] != "archive.delete" {
+			t.Errorf("%s: actions = %v; want %d", name, a.List, tc.entries)
+		}
+	}
+}
+
 func TestDeletionScopeDefaultsAndRefusals(t *testing.T) {
 	d := &deleterFake{}
 	f := newDeletionAPI(t, d)
@@ -131,6 +168,11 @@ func TestDeletionScopeDefaultsAndRefusals(t *testing.T) {
 	d.err = export.ErrRunning
 	if r := f.do(t, "POST", "/v0/archive/deletions", owner, map[string]any{"include_exports": true}); r.Status != 409 || r.Body["code"] != "export_running" {
 		t.Fatalf("running export: %d %v", r.Status, r.Body)
+	}
+
+	d.err = fmt.Errorf("%w: no mount point", archive.ErrRootMissing)
+	if r := f.do(t, "POST", "/v0/archive/deletions", owner, map[string]any{}); r.Status != 503 || r.Body["code"] != "not_ready" {
+		t.Fatalf("without the archive: %d %v", r.Status, r.Body)
 	}
 
 	plain := newDeletionAPI(t, nil)

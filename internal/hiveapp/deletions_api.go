@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/camhive/hive/internal/archive"
 	"github.com/camhive/hive/internal/auth"
 	"github.com/camhive/hive/internal/export"
 	"github.com/camhive/hive/internal/retention"
@@ -70,7 +71,14 @@ func (a *api) deleteRecordings(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, retention.ErrInvalidScope):
 		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 		return
+	case errors.Is(err, archive.ErrRootMissing): // its disk is not there: nothing was deleted
+		a.d.Logger.Warn("recordings not deleted", "err", err)
+		writeError(w, http.StatusServiceUnavailable, "not_ready", "the archive is not there; nothing was deleted")
+		return
 	case err != nil:
+		if plan.Exports.Jobs > 0 { // gone before it failed; no footage was
+			a.recordDeletion(r, sc, plan)
+		}
 		a.internal(w, err)
 		return
 	}
@@ -105,6 +113,8 @@ func (in deletionInput) scope(now time.Time) (retention.Scope, bool) {
 	return sc, true
 }
 
+// recordDeletion is the audit of what was deleted, also when the owner's
+// connection has broken since.
 func (a *api) recordDeletion(r *http.Request, sc retention.Scope, plan retention.Plan) {
 	target := "*"
 	if sc.Cameras != nil {
@@ -122,7 +132,7 @@ func (a *api) recordDeletion(r *http.Request, sc retention.Scope, plan retention
 	if plan.ThumbnailsLeft > 0 {
 		details["segments_with_thumbnails_left"] = plan.ThumbnailsLeft
 	}
-	a.record(r, "archive.delete", target, details)
+	a.record(r.WithContext(context.WithoutCancel(r.Context())), "archive.delete", target, details)
 }
 
 func toDeletionView(p retention.Plan) deletionView {

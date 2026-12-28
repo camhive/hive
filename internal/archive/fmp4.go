@@ -1,65 +1,55 @@
 package archive
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"iter"
 	"time"
 )
 
-// FMP4Duration computes the duration of a fragmented MP4 from its video
-// track: the sample durations of that track in every complete moof (trun
-// entries, falling back to tfhd and trex defaults) at its timescale. Other
-// tracks (camera audio) are ignored; a file without video falls back to its
-// first track. Truncated trailing data is ignored, so a file still being
-// written yields the duration of what is already there.
+// FMP4Duration is how long a fragmented MP4 plays, by the headers of its
+// complete fragments, so a file still being written yields what is already
+// there. At a header that is damaged it gives what comes before and
+// ErrDamaged.
 func FMP4Duration(data []byte) (time.Duration, error) {
-	var total uint64
-	tr, err := walkSamples(data, func(dur, n uint32) { total += uint64(dur) * uint64(n) })
-	if err != nil {
-		return 0, err
-	}
-	return time.Duration(float64(total) / float64(tr.timescale) * float64(time.Second)), nil
+	return lengthByHeaders(memory{bytes.NewReader(data)})
 }
 
 // FMP4SampleDurations lists the durations of the samples FMP4Duration adds
 // up, in order. A recorder that dropped frames leaves one long sample where
 // they were, which the total does not show (tools/sizing, #142).
-func FMP4SampleDurations(data []byte) ([]time.Duration, error) {
-	var ticks []uint32
-	tr, err := walkSamples(data, func(dur, n uint32) {
-		for range n {
-			ticks = append(ticks, dur)
-		}
-	})
+//
+// It reads the headers alone, one at a time (#293).
+func FMP4SampleDurations(f SegmentFile) ([]time.Duration, error) {
+	moov, off, err := readMoov(f)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]time.Duration, len(ticks))
-	for k, d := range ticks {
-		out[k] = time.Duration(d) * time.Second / time.Duration(tr.timescale)
-	}
-	return out, nil
-}
-
-// walkSamples tells visit about the timed track's samples in every
-// complete moof, in order: n samples of dur ticks each.
-func walkSamples(data []byte, visit func(dur, n uint32)) (track, error) {
-	if len(data) < 8 || string(data[4:8]) != "ftyp" {
-		return track{}, errors.New("archive: not an MP4 file")
-	}
-	var tr track
-	for _, b := range boxes(data) {
-		switch b.typ {
-		case "moov":
-			tr = timedTrack(b.payload)
-		case "moof":
-			parseMoof(b.payload, tr, visit)
-		}
-	}
+	tr := timedTrack(moov)
 	if tr.timescale == 0 {
-		return tr, errors.New("archive: no timescale in moov")
+		return nil, errors.New("archive: no timescale in moov")
 	}
-	return tr, nil
+	var out []time.Duration
+	for {
+		moof, mdat, err := findFragment(f, off)
+		if errors.Is(err, errTruncated) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		raw, err := readMoof(f, moof)
+		if err != nil {
+			return nil, err
+		}
+		parseMoof(raw[8:], tr, func(dur, n uint32) {
+			for range n {
+				out = append(out, fromTrackUnits(int64(dur), tr.timescale))
+			}
+		})
+		off = mdat.off + mdat.size
+	}
 }
 
 // track is what timing a segment needs of one track.
@@ -71,26 +61,26 @@ type track struct {
 
 type mp4box struct {
 	typ     string
+	raw     []byte // header included
 	payload []byte
 }
 
-// boxes splits data into top-level boxes, stopping at the first truncated one.
-func boxes(data []byte) []mp4box {
-	var out []mp4box
-	for len(data) >= 8 {
-		size := int(binary.BigEndian.Uint32(data[:4]))
-		if size < 8 || size > len(data) {
-			break
+// boxes gives data's top-level boxes, stopping at the first truncated one.
+func boxes(data []byte) iter.Seq[mp4box] {
+	return func(yield func(mp4box) bool) {
+		for len(data) >= 8 {
+			size := int(binary.BigEndian.Uint32(data[:4]))
+			if size < 8 || size > len(data) || !yield(mp4box{typ: string(data[4:8]), raw: data[:size], payload: data[8:size]}) {
+				return
+			}
+			data = data[size:]
 		}
-		out = append(out, mp4box{typ: string(data[4:8]), payload: data[8:size]})
-		data = data[size:]
 	}
-	return out
 }
 
 // find returns the payload of the first child box with the given type.
 func find(payload []byte, typ string) ([]byte, bool) {
-	for _, b := range boxes(payload) {
+	for b := range boxes(payload) {
 		if b.typ == typ {
 			return b.payload, true
 		}
@@ -102,7 +92,7 @@ func find(payload []byte, typ string) ([]byte, bool) {
 // (handler "vide"), else the first track.
 func timedTrack(moov []byte) track {
 	var first, video *track
-	for _, b := range boxes(moov) {
+	for b := range boxes(moov) {
 		if b.typ != "trak" {
 			continue
 		}
@@ -166,7 +156,7 @@ func trexDefaultDuration(moov []byte, id uint32) uint32 {
 	if !ok {
 		return 0
 	}
-	for _, b := range boxes(mvex) {
+	for b := range boxes(mvex) {
 		if b.typ == "trex" && len(b.payload) >= 16 && binary.BigEndian.Uint32(b.payload[4:8]) == id {
 			return binary.BigEndian.Uint32(b.payload[12:16])
 		}
@@ -176,7 +166,7 @@ func trexDefaultDuration(moov []byte, id uint32) uint32 {
 
 // parseMoof visits the track's samples in one fragment.
 func parseMoof(moof []byte, tr track, visit func(dur, n uint32)) {
-	for _, b := range boxes(moof) {
+	for b := range boxes(moof) {
 		if b.typ == "traf" {
 			parseTraf(b.payload, tr, visit)
 		}
@@ -207,7 +197,7 @@ func parseTraf(traf []byte, tr track, visit func(dur, n uint32)) {
 		return
 	}
 	defaultDur := tfhdDefaultDuration(tfhd, tr.defaultDur)
-	for _, b := range boxes(traf) {
+	for b := range boxes(traf) {
 		if b.typ == "trun" {
 			parseTrun(b.payload, defaultDur, visit)
 		}

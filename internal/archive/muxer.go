@@ -46,13 +46,19 @@ type muxTrack struct {
 	firstDTS  int64 // -1 until the first sample inside the span
 	lastDTS   int64
 	samples   []*fmp4.Sample
+	begins    int64 // decode time of the first sample inside the span, once known
+	known     bool  // begins was looked up: samples before the span can be written
 }
 
 // muxer writes samples, timed relative to the span's start, as fragmented
 // MP4: the init when the first fragment is ready, then one fragment per
 // outPartDuration. Samples before the start (negative DTS) are kept from
 // the last sync sample on, with zero duration, so the player can decode the
-// first frame of the span.
+// first frame of the span. There can be hundreds of megabytes of them (a
+// camera with a keyframe a minute), so past maxHeldBytes or
+// maxFragmentSamples what is held goes out early, as another fragment that
+// begins where the span does: the player decodes the same samples with the
+// same times, and nothing holds them all.
 type muxer struct {
 	w       io.Writer
 	init    *fmp4.Init // pending until the first fragment is written
@@ -60,6 +66,8 @@ type muxer struct {
 	tracks  []*muxTrack
 	cur     *muxTrack
 	buf     seekablebuffer.Buffer
+	held    int64                      // bytes of the segments read since the last early fragment: samples keep all of theirs alive
+	begins  func(id int) (int64, bool) // when a track's first sample inside the span is; false: there is none to come
 }
 
 func newMuxer(w io.Writer, init *fmp4.Init) *muxer {
@@ -78,13 +86,52 @@ func (m *muxer) setTrack(id int) {
 	}
 }
 
+// reserve makes room for the samples of n more bytes of a segment.
+func (m *muxer) reserve(n int64) error {
+	if m.held > 0 && m.held+n > maxHeldBytes {
+		if err := m.makeRoom(); err != nil {
+			return err
+		}
+	}
+	m.held += n
+	return nil
+}
+
+// makeRoom writes what is held although no second of it is full. Samples
+// before a span that has none of their track are of no use and go.
+func (m *muxer) makeRoom() error {
+	for _, t := range m.tracks {
+		if t.firstDTS >= 0 || len(t.samples) == 0 || t.known {
+			continue
+		}
+		if t.begins, t.known = m.begins(t.id); !t.known {
+			t.samples = nil
+		}
+	}
+	m.held = 0
+	return m.writeFragment(false)
+}
+
+// samples is how many samples are held.
+func (m *muxer) samples() (n int) {
+	for _, t := range m.tracks {
+		n += len(t.samples)
+	}
+	return n
+}
+
 // writeSample adds one sample of the current track at dts (track units).
 func (m *muxer) writeSample(dts int64, s *fmp4.Sample) error {
+	if m.samples() >= maxFragmentSamples {
+		if err := m.makeRoom(); err != nil {
+			return err
+		}
+	}
 	t := m.cur
 	out := &fmp4.Sample{PTSOffset: s.PTSOffset, IsNonSyncSample: s.IsNonSyncSample, Payload: s.Payload}
 	if dts < 0 {
 		if !s.IsNonSyncSample {
-			t.samples = t.samples[:0] // a new GOP starts here
+			t.samples = nil // a new GOP starts here
 		}
 		t.samples = append(t.samples, out)
 		return nil
@@ -92,7 +139,7 @@ func (m *muxer) writeSample(dts int64, s *fmp4.Sample) error {
 	if t.firstDTS < 0 {
 		t.firstDTS = dts // the first sample inside the span
 		if !s.IsNonSyncSample {
-			t.samples = t.samples[:0] // it decodes alone: the GOP before is not needed
+			t.samples = nil // it decodes alone: the GOP before is not needed
 		}
 	} else {
 		t.samples[len(t.samples)-1].Duration = uint32(max(dts-t.lastDTS, 0)) //nolint:gosec // a gap between two samples of one track
@@ -125,7 +172,7 @@ func (m *muxer) writeFragment(final bool) error {
 		}
 	}
 	if part.Tracks == nil {
-		if m.init != nil {
+		if final && m.init != nil {
 			return ErrNoFootage // nothing of the span was found
 		}
 		return nil
@@ -142,7 +189,12 @@ func (m *muxer) writeFragment(final bool) error {
 
 // take removes the samples ready for a fragment; nil when there are none.
 func (t *muxTrack) take(final bool) *fmp4.PartTrack {
-	if t.firstDTS < 0 || len(t.samples) == 0 || (!final && len(t.samples) < 2) {
+	switch {
+	case len(t.samples) == 0:
+		return nil
+	case t.firstDTS < 0:
+		return t.takeBefore()
+	case !final && len(t.samples) < 2:
 		return nil
 	}
 	pt := &fmp4.PartTrack{ID: t.id, BaseTime: uint64(t.firstDTS), Samples: t.samples} //nolint:gosec // firstDTS >= 0 here
@@ -151,6 +203,18 @@ func (t *muxTrack) take(final bool) *fmp4.PartTrack {
 		t.samples = t.samples[len(t.samples)-1:]
 		t.firstDTS = t.lastDTS
 	}
+	return pt
+}
+
+// takeBefore removes the samples before the span, once it is known when the
+// track's first one inside it is: they are due at that moment, and shown for
+// no time.
+func (t *muxTrack) takeBefore() *fmp4.PartTrack {
+	if !t.known {
+		return nil
+	}
+	pt := &fmp4.PartTrack{ID: t.id, BaseTime: uint64(t.begins), Samples: t.samples} //nolint:gosec // begins >= 0
+	t.samples = nil
 	return pt
 }
 

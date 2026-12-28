@@ -3,6 +3,7 @@ package archive
 import (
 	"io"
 	"os"
+	"sync/atomic"
 )
 
 // SegmentFile is an opened segment: its plain fMP4 bytes with random
@@ -57,4 +58,57 @@ func readAt(f SegmentFile, p []byte, off int64) error {
 		return err
 	}
 	return nil
+}
+
+// chunkBytes is how much age encrypts at a time; it decrypts no less.
+const chunkBytes = 64 << 10
+
+// chunk is a piece of a file held in memory.
+type chunk struct {
+	off  int64
+	data []byte
+}
+
+// chunkedFile is a SegmentFile that keeps the chunk its last short read lay
+// in.
+type chunkedFile struct {
+	io.Closer
+	src  io.ReaderAt
+	size int64
+	last atomic.Pointer[chunk]
+}
+
+// inChunks is the file src of size bytes for who walks it from box to box: a
+// walk would otherwise read the disk, or decrypt a chunk, for every eight
+// bytes (#272, #293).
+func inChunks(src io.ReaderAt, size int64, c io.Closer) SegmentFile {
+	return &chunkedFile{Closer: c, src: src, size: size}
+}
+
+// Size implements SegmentFile.
+func (f *chunkedFile) Size() int64 { return f.size }
+
+// ReadAt implements io.ReaderAt. A read that lies in one chunk is answered
+// from it, any other from the file.
+func (f *chunkedFile) ReadAt(p []byte, off int64) (int, error) {
+	at := off - off%chunkBytes
+	if off < 0 || off-at+int64(len(p)) > chunkBytes {
+		return f.src.ReadAt(p, off)
+	}
+	c := f.last.Load()
+	if c == nil || c.off != at {
+		c = &chunk{off: at, data: make([]byte, max(0, min(chunkBytes, f.size-at)))}
+		if n, err := f.src.ReadAt(c.data, at); n < len(c.data) {
+			return 0, err
+		}
+		f.last.Store(c)
+	}
+	n := 0
+	if skip := off - at; skip < int64(len(c.data)) {
+		n = copy(p, c.data[skip:])
+	}
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
 }

@@ -18,16 +18,22 @@ import (
 	"github.com/camhive/hive/internal/video"
 )
 
-// Real store, real MediaMTX, simulated camera: enabling a camera starts
-// recording within seconds, disabling stops it, and a killed MediaMTX comes
-// back with its sources without operator action.
-func TestIngestWithRealEngineRecordsRecoversAndStops(t *testing.T) {
+// realLoop is a real store with one simulated camera, a real MediaMTX and the loop
+// that keeps them in step, running.
+type realLoop struct {
+	*ingest.Ingest
+	eng     *video.MediaMTX
+	store   *store.Store
+	cam     camera.Camera
+	archive string
+}
+
+func runReal(t *testing.T, ctx context.Context, opts ingest.Options) *realLoop {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("integration test")
 	}
 	ports := testports.Get(t, 6)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	sim, err := camsim.New(camsim.Config{
@@ -47,9 +53,10 @@ func TestIngestWithRealEngineRecordsRecoversAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	dir := t.TempDir()
 	eng, err := video.NewMediaMTX(video.MediaMTXConfig{
-		Host: "127.0.0.1", APIPort: ports[3], WebRTCPort: ports[5],
-		ArchiveDir: t.TempDir(), SegmentDuration: 5 * time.Second, WorkDir: t.TempDir(),
+		Host: "127.0.0.1", APIPort: ports[3], WebRTCPort: ports[5], StopGrace: 2 * time.Second,
+		ArchiveDir: dir, SegmentDuration: 5 * time.Second, WorkDir: t.TempDir(),
 	}, video.WithLogger(log))
 	if errors.Is(err, video.ErrMissingTool) {
 		skipOrFail(t, err)
@@ -62,7 +69,7 @@ func TestIngestWithRealEngineRecordsRecoversAndStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 	cam, _ := camera.New(camera.Spec{
 		Name:   "Door",
 		Source: camera.Source{Kind: camera.SourceRTSP, Address: fmt.Sprintf("rtsp://127.0.0.1:%d/door/main", ports[0])},
@@ -75,17 +82,29 @@ func TestIngestWithRealEngineRecordsRecoversAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ing := ingest.New(st.Cameras(), eng, ingest.Options{Interval: time.Hour, RestartBackoff: 200 * time.Millisecond, Logger: log})
-	runCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	go ing.Run(runCtx)
+	opts.Interval, opts.RestartBackoff, opts.Logger = time.Hour, 200*time.Millisecond, log
+	l := &realLoop{Ingest: ingest.New(st.Cameras(), eng, opts), eng: eng, store: st, cam: cam, archive: dir}
+	ctx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); l.Run(ctx) }()
+	t.Cleanup(func() { stop(); <-done })
+	waitFor(t, 10*time.Second, func() bool { return l.ready(ctx) }, "recording within 10s of enable")
+	return l
+}
 
-	camID, main := video.CameraID(cam.ID), video.Main
-	ready := func() bool {
-		s, err := eng.Status(ctx, camID, main)
-		return err == nil && s.Ready
-	}
-	waitFor(t, 10*time.Second, ready, "recording within 10s of enable")
+func (l *realLoop) ready(ctx context.Context) bool {
+	s, err := l.eng.Status(ctx, video.CameraID(l.cam.ID), video.Main)
+	return err == nil && s.Ready
+}
+
+// Real store, real MediaMTX, simulated camera: enabling a camera starts
+// recording within seconds, disabling stops it, and a killed MediaMTX comes
+// back with its sources without operator action.
+func TestIngestWithRealEngineRecordsRecoversAndStops(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	l := runReal(t, ctx, ingest.Options{})
+	eng, cam := l.eng, l.cam
 
 	// Kill the engine process: ingest must restart it and re-add sources.
 	pid := eng.PID()
@@ -96,17 +115,17 @@ func TestIngestWithRealEngineRecordsRecoversAndStops(t *testing.T) {
 	if err := proc.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 15*time.Second, func() bool { return eng.PID() != 0 && eng.PID() != pid && ready() }, "engine restarted with sources")
+	waitFor(t, 15*time.Second, func() bool { return eng.PID() != 0 && eng.PID() != pid && l.ready(ctx) }, "engine restarted with sources")
 
 	// Disable the camera and poke the loop: the source disappears.
 	e := false
 	off, _ := cam.Update(camera.Patch{Enabled: &e}, time.Now())
-	if err := st.Cameras().Put(ctx, off); err != nil {
+	if err := l.store.Cameras().Put(ctx, off); err != nil {
 		t.Fatal(err)
 	}
-	ing.Notify()
+	l.Notify()
 	waitFor(t, 5*time.Second, func() bool {
-		_, err := eng.Status(ctx, camID, main)
+		_, err := eng.Status(ctx, video.CameraID(cam.ID), video.Main)
 		return errors.Is(err, video.ErrNotFound)
 	}, "source removed within 5s of disable")
 }

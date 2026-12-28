@@ -138,7 +138,7 @@ func assemble(log *slog.Logger, paths hiveconfig.Paths, dir, bundleDir string, b
 	pol.last = first
 	verdict := launchVerdict(release, first.Source != nil)
 	sc := update.SupervisorConfig{
-		Versions: versions, Runner: update.ExecRunner{Env: []string{update.LaunchedEnv + "=" + verdict}}, Health: update.HTTPHealth("http://"+cfg.ListenAddr, nil),
+		Versions: versions, Runner: update.ExecRunner{Env: []string{update.LaunchedEnv + "=" + verdict}}, Health: update.HTTPHealth("http://"+cfg.ListenAddr, nil), Pulse: update.HTTPPulse("http://"+cfg.ListenAddr, nil),
 		Hive: hiveID(paths), Updater: own, Policy: pol.current, Logger: log,
 		Report: report,
 	}

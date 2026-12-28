@@ -34,10 +34,14 @@ const (
 	// idle is how long before the window's end the newest file may have
 	// been written last: one part plus a second for scheduling.
 	idle = 2 * time.Second
-	// IndexLag is how long after a segment closed the hive's index may not
+	// IndexLag is how long after a segment began the hive's index may not
 	// know it yet: the index runs every IndexInterval and reads each new
 	// file in full.
 	IndexLag = IndexInterval + 30*time.Second
+	// closedLag is how long after a segment closed its row may not say so
+	// yet: the index calls it closed in the second pass that finds it as it
+	// is (#278).
+	closedLag = IndexLag + IndexInterval
 	// longSample is the longest a video sample may last, in frame
 	// intervals: the source sends a frame every interval, so a longer
 	// sample is where the engine or the hive lost frames.
@@ -106,7 +110,7 @@ func judgeClosed(f, next File, to time.Time, segment time.Duration) string {
 	if g := gap(f, next); g > 0 {
 		return fmt.Sprintf("%s missing at %s", secs(g), clock(f.end()))
 	}
-	if since := to.Sub(next.Start); !f.Indexed && since > IndexLag {
+	if since := to.Sub(next.Start); !f.Indexed && since > closedLag {
 		return fmt.Sprintf("segment of %s not in the index %s after it closed", clock(f.Start), secs(since))
 	}
 	return ""

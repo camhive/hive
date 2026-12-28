@@ -104,6 +104,7 @@ type Manager struct {
 	fetch  Fetch
 	jobs   *store.Exports
 	onDone func(Job)
+	task   func() (end func()) // says that a job runs
 	keep   Keep
 	vault  Vault
 	// files serialises what changes a finished job's file and row: sealing
@@ -119,12 +120,16 @@ type Option func(*Manager)
 // e.g. to write the action log.
 func WithOnDone(f func(Job)) Option { return func(m *Manager) { m.onDone = f } }
 
+// WithTask is called when a job begins to run, and what it returns when it has
+// ended (#283).
+func WithTask(begin func() (end func())) Option { return func(m *Manager) { m.task = begin } }
+
 // WithVault seals exports while encryption is on and opens sealed ones.
 func WithVault(v Vault) Option { return func(m *Manager) { m.vault = v } }
 
 // NewManager creates a Manager writing files into dir and jobs into the store.
 func NewManager(dir string, fetch Fetch, jobs *store.Exports, opts ...Option) *Manager {
-	m := &Manager{dir: dir, fetch: fetch, jobs: jobs, onDone: func(Job) {}, vault: plainVault{}}
+	m := &Manager{dir: dir, fetch: fetch, jobs: jobs, onDone: func(Job) {}, task: func() func() { return func() {} }, vault: plainVault{}}
 	for _, o := range opts {
 		o(m)
 	}
@@ -188,7 +193,9 @@ func (m *Manager) Start(ctx context.Context, req Request) (Job, error) {
 }
 
 func (m *Manager) run(ctx context.Context, job Job) {
+	end := m.task()
 	err := m.write(ctx, job)
+	end()
 	job.DoneAt = time.Now().UTC()
 	if err != nil {
 		job.Status, job.Error = StatusFailed, err.Error()

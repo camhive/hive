@@ -83,6 +83,8 @@ func run(args []string, stdout, stderr *os.File) int {
 	pass := fs.String("pass", "", "ONVIF password")
 	rtspLogin := fs.Bool("rtsp-login", false, "the RTSP streams want --user and --pass too")
 	rtspBasic := fs.Bool("rtsp-basic", false, "with --rtsp-login: the streams offer Basic alone, not Digest")
+	rtspBoth := fs.Bool("rtsp-both", false, "with --rtsp-login: the streams offer Digest and Basic")
+	movedTo := fs.String("moved-to", "", "rtsp:// address that every camera refers to at <name>/moved")
 	workDir := fs.String("workdir", "", "directory for generated config and logs (default: temp)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -96,14 +98,14 @@ func run(args []string, stdout, stderr *os.File) int {
 		cams = cameraFlags{{Name: "front", Codec: camsim.H264}, {Name: "yard", Codec: camsim.H265}}
 	}
 	for i := range cams {
-		cams[i].FPS = *fps
+		cams[i].FPS, cams[i].StreamMovedTo = *fps, *movedTo
 	}
 
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	sim, err := camsim.New(camsim.Config{
 		Host: *host, RTSPPort: *rtspPort, APIPort: *apiPort, ONVIFPort: *onvifPort,
 		Cameras: cams, WorkDir: *workDir,
-		Profile: camsim.Profile(*profile), Username: *user, Password: *pass, RTSPLogin: *rtspLogin, RTSPBasic: *rtspBasic,
+		Profile: camsim.Profile(*profile), Username: *user, Password: *pass, RTSPLogin: *rtspLogin, RTSPBasic: *rtspBasic, RTSPBoth: *rtspBoth,
 	}, camsim.WithLogger(log))
 	if err != nil {
 		fmt.Fprintln(stderr, err)

@@ -148,20 +148,33 @@ func OpenSealed(path string, keys ...age.Identity) (SegmentFile, error) {
 	r, size, err := age.DecryptReaderAt(f, st.Size(), keys...)
 	if err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("archive: %s: %w", path, err)
+		return nil, fmt.Errorf("archive: %s: %w", path, sealDamage(err))
 	}
-	return sealedFile{ReaderAt: r, Closer: f, size: size}, nil
+	return inChunks(checked{r}, size, f), nil
 }
 
-// sealedFile is a sealed file read through its decryption.
-type sealedFile struct {
-	io.ReaderAt
-	io.Closer
-	size int64
+// checked is a ReaderAt that says ErrDamaged of bytes that do not decrypt.
+type checked struct{ io.ReaderAt }
+
+// ReadAt implements io.ReaderAt.
+func (u checked) ReadAt(p []byte, off int64) (int, error) {
+	n, err := u.ReaderAt.ReadAt(p, off)
+	if errors.Is(err, io.EOF) {
+		return n, err
+	}
+	return n, sealDamage(err)
 }
 
-// Size implements SegmentFile: the plain size.
-func (f sealedFile) Size() int64 { return f.size }
+// sealDamage is err as ErrDamaged when it is about what the file holds, not
+// about reading the disk or having the key.
+func sealDamage(err error) error {
+	var disk *fs.PathError
+	var key *age.NoIdentityMatchError
+	if err == nil || errors.As(err, &disk) || errors.As(err, &key) {
+		return err
+	}
+	return asDamaged(err)
+}
 
 // oneEach keeps one file per segment (camera, stream and start): a sealed
 // file wins over its plain leftover, then the file in its day directory
@@ -202,30 +215,20 @@ func better(a, b Segment) bool {
 	return a.Path == placed(a) && b.Path != placed(b)
 }
 
-// WritingWindow is how recently the newest file of a stream was modified
-// while the engine still writes it (parts are written every second).
-const WritingWindow = 2 * time.Minute
-
-// StillWriting says whether the engine may still write seg: the newest of
-// its stream, modified within WritingWindow. Retention and sealing leave
-// such a file alone.
-func StillWriting(seg Segment, modified, now time.Time) bool {
-	return !seg.Complete && now.Sub(modified) < WritingWindow
-}
-
 // Seal seals the closed plain segments under root to the archive key and
 // points their rows at the sealed files (ADR-0019 §2). Each row is filled
 // from the plain file first, so the timeline knows the segment while the
 // archive is locked. What a crash left behind is finished: a temp seal is
 // removed, a plain file beside its seal goes. A segment that cannot be
 // sealed is reported in the error and the pass goes on with the others;
-// the pass stops with ctx. The index lock is taken per segment, so a long
-// first pass (encryption switched on over a large archive) does not hold
-// reconciles back. A day directory that held no plain segment after a
-// pass is read again only once it changed, and every FullEvery (ADR-0009
-// addendum). Running it again changes nothing. It returns how many
-// segments it sealed.
-func (i *Index) Seal(ctx context.Context, root string, to age.Recipient, now time.Time) (int, error) {
+// the pass stops with ctx. The index lock is taken only to put a seal in
+// place, so nobody waits while a segment is read. A day directory that held
+// no plain segment after a pass is read again only once it changed, and every
+// FullEvery (ADR-0009 addendum). Closed is what the hive has seen the file to
+// be (writing.go), so a segment is sealed by the second pass that finds it
+// unchanged. Running it again changes nothing. It returns how many segments
+// it sealed.
+func (i *Index) Seal(ctx context.Context, root string, to age.Recipient) (int, error) {
 	i.sealMu.Lock() // one pass at a time: the passes share what they saw
 	defer i.sealMu.Unlock()
 	began := i.now()
@@ -244,7 +247,8 @@ func (i *Index) Seal(ctx context.Context, root string, to age.Recipient, now tim
 		return 0, err
 	}
 	removeTempSeals(t.segs)
-	markIncomplete(t.segs)
+	now := i.now()
+	i.lookAt(t.segs, now, func(Segment) bool { return false })
 	plain := map[string]bool{}
 	thumbErr := i.sealThumbnails(ctx, t, to, plain) // small, so before the footage
 	n, err := i.sealAll(ctx, t.segs, to, now, plain)
@@ -270,69 +274,90 @@ func (i *Index) sealAll(ctx context.Context, segs []Segment, to age.Recipient, n
 		if seg.Sealed() {
 			continue
 		}
-		sealed, err := false, error(nil)
-		if closed(seg, now) {
-			sealed, err = i.sealLocked(ctx, seg, to)
-		} else {
+		s, closed := i.watch.of(seg, now)
+		if !closed {
 			plain[filepath.Dir(seg.Path)] = true
+			continue
+		}
+		sealed, err := i.sealOne(ctx, seg, s, to)
+		if sealed {
+			n++
 		}
 		if err != nil {
 			plain[filepath.Dir(seg.Path)] = true
-			failed = append(failed, err)
-		}
-		if sealed {
-			n++
+			failed = append(failed, i.unlessWrittenOn(seg, err))
 		}
 	}
 	return n, errors.Join(failed...)
 }
 
-// sealLocked is sealOne under the index lock.
-func (i *Index) sealLocked(ctx context.Context, seg Segment, to age.Recipient) (bool, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	return i.sealOne(ctx, seg, to)
+// errWrittenOn is a segment that was not sealed after all: it stays as it is
+// until it is closed.
+var errWrittenOn = errors.New("archive: written on while it was sealed")
+
+// errInUse is a segment that a pass of the index reads while its seal is
+// ready: the sealer's next pass seals it. busy says so if it takes too long.
+var errInUse = errors.New("archive: being read")
+
+// unlessWrittenOn is err, or only a line in the log for errWrittenOn and
+// nothing for errInUse: no write to the disk failed.
+func (i *Index) unlessWrittenOn(seg Segment, err error) error {
+	if errors.Is(err, errInUse) {
+		return nil
+	}
+	if !errors.Is(err, errWrittenOn) {
+		return err
+	}
+	i.log.Warn("a recording taken for closed was written on; it is not sealed yet", "path", seg.Path)
+	return nil
 }
 
-// closed: the engine no longer writes the plain file.
-func closed(seg Segment, now time.Time) bool {
-	st, err := os.Stat(seg.Path)
-	return err == nil && !StillWriting(seg, st.ModTime(), now)
-}
-
-// sealOne seals one closed plain segment and stores its row; sealed is
-// false when the plain file was only the leftover beside its seal. The
-// seal is written first, then put in place of the plain file under the
-// place lock: a deletion meanwhile takes the seal with it.
-func (i *Index) sealOne(ctx context.Context, seg Segment, to age.Recipient) (sealed bool, err error) {
+// sealOne seals one closed plain segment, as it was seen, and stores its
+// row; sealed is false when the plain file was only the leftover beside its
+// seal. The seal is written first, then put in place of the plain file under
+// the place lock: a deletion meanwhile takes the seal with it. A plain file
+// larger than its seal is no leftover of it: an earlier version sealed it
+// while it was written and could not remove it (#278). It is sealed anew.
+func (i *Index) sealOne(ctx context.Context, seg Segment, seen sight, to age.Recipient) (sealed bool, err error) {
 	if _, err := os.Stat(seg.Path); errors.Is(err, os.ErrNotExist) {
 		return false, nil // deleted (retention, the owner) since the listing
 	}
 	out := seg.Path + SealedExt
 	tmp := "" // none: the seal is there, the plain file is its leftover
-	if _, err := os.Stat(out); errors.Is(err, os.ErrNotExist) {
-		if err := i.fill(&seg); err != nil {
-			i.log.Warn("segment unreadable; sealed as it is", "path", seg.Path, "err", err)
-		}
-		if tmp, err = sealTemp(seg.Path, out, to); err != nil {
+	if st, err := os.Stat(out); errors.Is(err, os.ErrNotExist) || err == nil && st.Size() < seen.bytes {
+		if tmp, err = i.readToSeal(&seg, out, to); err != nil {
 			return false, fmt.Errorf("archive: seal %s: %w", seg.Path, err)
 		}
 	}
 	i.sealedDuring()
-	return i.placeSealed(ctx, seg, tmp, out)
+	return i.placeSealed(ctx, seg, seen, tmp, out)
+}
+
+// readToSeal fills the row of a plain segment from its file and encrypts it
+// into a temp file beside out.
+func (i *Index) readToSeal(seg *Segment, out string, to age.Recipient) (tmp string, err error) {
+	defer i.use(seg.Path)()
+	if err := i.fill(seg); err != nil {
+		i.log.Warn("segment unreadable; sealed as it is", "path", seg.Path, "err", err)
+	}
+	return sealTemp(seg.Path, out, to)
 }
 
 // placeSealed puts the seal tmp at out instead of seg's plain file and
 // points the row at it; with no tmp it removes the plain leftover beside
-// out. A plain file deleted meanwhile takes the seal with it.
-func (i *Index) placeSealed(ctx context.Context, seg Segment, tmp, out string) (bool, error) {
+// out. A plain file deleted meanwhile takes the seal with it, and so does
+// one that is no longer as it was seen (errWrittenOn).
+func (i *Index) placeSealed(ctx context.Context, seg Segment, seen sight, tmp, out string) (bool, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
 	i.place.Lock()
 	defer i.place.Unlock()
-	if _, err := os.Lstat(seg.Path); errors.Is(err, fs.ErrNotExist) {
-		if tmp != "" {
-			_ = os.Remove(tmp)
+	if err := i.settled(seg.Path, seen); err != nil {
+		_ = os.Remove(tmp) // "": there is none
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil // deleted while it was sealed
 		}
-		return false, nil // deleted while it was sealed
+		return false, fmt.Errorf("archive: seal %s: %w", seg.Path, err)
 	}
 	if tmp != "" {
 		if err := putTemp(tmp, out); err != nil {
@@ -342,6 +367,7 @@ func (i *Index) placeSealed(ctx context.Context, seg Segment, tmp, out string) (
 	if err := os.Remove(seg.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, fmt.Errorf("archive: seal %s: %w", seg.Path, err)
 	}
+	i.freed(seg.Path, "sealed")
 	if tmp == "" {
 		return false, nil
 	}
@@ -353,8 +379,17 @@ func (i *Index) placeSealed(ctx context.Context, seg Segment, tmp, out string) (
 	return true, i.repo.Upsert(ctx, toRow(seg))
 }
 
+// settled says why the plain file at path cannot go for its seal now; nil: it
+// can. It is called under place.
+func (i *Index) settled(path string, seen sight) error {
+	if i.busy(path) { // by a pass of the index
+		return errInUse
+	}
+	return seen.still(path)
+}
+
 // removeTempSeals removes the temp files of segments' seals a crash cut
-// off; only Seal writes them, under the index lock, so none is in
+// off; only Seal writes them, one pass at a time, so none is in
 // progress. A thumbnail's may be (RemoveOrphanThumbnails takes those).
 func removeTempSeals(segs []Segment) {
 	dirs := map[string]bool{}

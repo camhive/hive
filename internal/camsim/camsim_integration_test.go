@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -199,4 +200,37 @@ func TestStartCreatesMissingWorkDir(t *testing.T) {
 	if _, err := os.Stat(cfg.WorkDir + "/mediamtx.yml"); err != nil {
 		t.Fatalf("config not written into WorkDir: %v", err)
 	}
+}
+
+// A camera that comes back at another address keeps its port (#102). MediaMTX
+// listens on every address, so a stopped one that still runs takes the port
+// from the next, which then ends without a word, and nothing is published.
+func TestAStoppedSimulatorHasGivenItsPortBack(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	ports := testports.Get(t, 3)
+	sim, err := camsim.New(camsim.Config{
+		Host: "127.0.0.1", RTSPPort: ports[0], APIPort: ports[1], ONVIFPort: ports[2],
+		Cameras: []camsim.Camera{{Name: "one", Codec: camsim.H264, FPS: 5, Main: camsim.Resolution{Width: 320, Height: 180}}},
+		WorkDir: t.TempDir(),
+	})
+	if errors.Is(err, camsim.ErrMissingTool) {
+		t.Skipf("skipping: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sim.Stop)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := sim.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sim.Stop()
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", ports[0])) //nolint:gosec,noctx // every address, as MediaMTX does
+	if err != nil {
+		t.Fatalf("right after Stop: %v", err)
+	}
+	_ = ln.Close()
 }

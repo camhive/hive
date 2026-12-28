@@ -22,16 +22,6 @@ type fakeFS struct {
 	mu    sync.Mutex
 	files map[string]int64
 	free  int64
-	mod   map[string]time.Time // last write; zero: long ago
-}
-
-func (f *fakeFS) Modified(path string) (time.Time, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.files[path]; !ok {
-		return time.Time{}, os.ErrNotExist
-	}
-	return f.mod[path], nil
 }
 
 func (f *fakeFS) Remove(path string) error {
@@ -42,6 +32,7 @@ func (f *fakeFS) Remove(path string) error {
 		return os.ErrNotExist
 	}
 	delete(f.files, path)
+	_ = os.Remove(path) // where put has written it
 	f.free += size
 	return nil
 }
@@ -64,6 +55,7 @@ func (f *fakeFS) paths() []string {
 }
 
 type fixture struct {
+	root  string
 	st    *store.Store
 	idx   *archive.Index
 	fs    *fakeFS
@@ -82,7 +74,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	return &fixture{st: st, idx: archive.NewIndex(st), fs: &fakeFS{files: map[string]int64{}, mod: map[string]time.Time{}, free: 1 << 40}, now: time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)}
+	return &fixture{root: t.TempDir(), st: st, idx: archive.NewIndex(st), fs: &fakeFS{files: map[string]int64{}, free: 1 << 40}, now: time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)}
 }
 
 // add indexes a 10-minute, 100-byte main-stream segment that started `age` ago.
@@ -90,7 +82,7 @@ func (f *fixture) add(t *testing.T, cam string, age time.Duration, complete bool
 	t.Helper()
 	const stream = "main"
 	start := f.now.Add(-age)
-	path := filepath.Join("/archive", cam, stream, start.Format("2006-01-02_15-04-05")+"-000000_Z.mp4")
+	path := filepath.Join(f.root, cam, stream, start.Format("2006-01-02_15-04-05")+"-000000_Z.mp4")
 	seg := archive.Segment{Camera: cam, Stream: stream, Start: start, Duration: 10 * time.Minute, Bytes: 100, Path: path, Complete: complete}
 	if err := f.idx.Upsert(context.Background(), seg); err != nil {
 		t.Fatal(err)
@@ -135,7 +127,7 @@ func (f *fixture) sweeper(policy retention.Policy) *retention.Sweeper {
 			f.lowMu.Unlock()
 		},
 		Present:    func() bool { return !f.away },
-		ArchiveDir: "/archive",
+		ArchiveDir: f.root,
 	})
 }
 
@@ -350,7 +342,7 @@ func TestSweepPrunesExportsBeforeDeletingFootageForSpace(t *testing.T) {
 	f.fs.free = 50 // below the target
 	ex := &exportsFake{f: f, frees: 1000}
 	s := retention.New(f.idx, f.st.Segments(), retention.Policy{MinFreeBytes: 500}, retention.Options{
-		FS: f.fs, Now: func() time.Time { return f.now }, ArchiveDir: "/archive", Exports: ex,
+		FS: f.fs, Now: func() time.Time { return f.now }, ArchiveDir: f.root, Exports: ex,
 	})
 	rep, err := s.Sweep(context.Background())
 	if err != nil {

@@ -2,6 +2,7 @@ package update_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -122,6 +123,91 @@ func TestHTTPHealthReadsVersionAndRecording(t *testing.T) {
 	}
 	if _, err := update.HTTPHealth("http://127.0.0.1:1", nil)(context.Background()); err == nil {
 		t.Fatal("no answer counted as healthy")
+	}
+}
+
+// #283: silence, an answer that is none, and a hive that cannot say are three
+// different things.
+func TestHTTPPulseReadsWhatTheHiveSaysOfItself(t *testing.T) {
+	ask := func(code int, body string) (update.Pulse, error) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/livez" {
+				t.Errorf("asked %s", r.URL.Path)
+			}
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(body))
+		}))
+		defer srv.Close()
+		return update.HTTPPulse(srv.URL, nil)(t.Context())
+	}
+	if p, err := ask(200, `{"stalled":"health","stalled_s":301,"busy":["move"],"later":1}`); err != nil || p.Stalled != "health" || p.Seconds != 301 || len(p.Busy) != 1 || p.Busy[0] != "move" {
+		t.Fatalf("stalled: %+v, %v", p, err)
+	}
+	if p, err := ask(200, `{}`); err != nil || p.Stalled != "" || p.Busy != nil {
+		t.Fatalf("moving: %+v, %v", p, err)
+	}
+	if _, err := ask(404, `{"error":"not_found"}`); !errors.Is(err, update.ErrNoPulse) {
+		t.Fatalf("a hive without /livez: %v", err)
+	}
+	for code, body := range map[int]string{503: `{}`, 200: `<html>`} {
+		if _, err := ask(code, body); err == nil || errors.Is(err, update.ErrNoPulse) {
+			t.Fatalf("%d %s: %v", code, body, err)
+		}
+	}
+	if _, err := update.HTTPPulse("http://127.0.0.1:1", nil)(t.Context()); err == nil || errors.Is(err, update.ErrNoPulse) {
+		t.Fatalf("silence: %v", err)
+	}
+}
+
+// The hive and the updater are of different versions in every update
+// (ADR-0018, amendment 2026-12-26): a list that is missing (up to v0.1.13) is
+// not an empty one, and what a later hive adds is no error.
+func TestHTTPHealthReadsTheCamerasOfAnyHive(t *testing.T) {
+	for body, want := range map[string]struct {
+		cams  string
+		none  bool
+		rules string
+	}{
+		`"recording":2`:                {none: true},
+		`"recording":0,"cameras":[]`:   {cams: "[]"},
+		`"recording":0,"cameras":null`: {none: true},
+		`"recording":1,"cameras":[{"id":"cam_a","state":"recording"},{"id":"cam_b","state":"refused","reason":"redirect","later":{"x":1}}],"later":[1]`: {
+			cams: "[{cam_a recording  } {cam_b refused redirect }]"},
+		`"recording":0,"refusal_rules":["redirect"],"cameras":[{"id":"cam_b","state":"refused","reason":"redirect","rule":"redirect-2"}]`: {
+			cams: "[{cam_b refused redirect redirect-2}]", rules: "redirect"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"status":"ok","version":"0.1.14 (abc1234, 2026-12-26)",` + body + `}`))
+		}))
+		h, err := update.HTTPHealth(srv.URL, nil)(context.Background())
+		srv.Close()
+		if err != nil || (h.Cameras == nil) != want.none || !want.none && fmt.Sprint(h.Cameras) != want.cams || strings.Join(h.Rules, " ") != want.rules || (h.Rules == nil) != (want.rules == "") {
+			t.Errorf("%s: %#v, %v", body, h, err)
+		}
+	}
+}
+
+// While its data disk is missing a hive answers for the version alone
+// (cmd/hive/waiting.go). One that records and has lost its archive's disk still
+// lists its cameras. What does not decode is no answer.
+func TestHTTPHealthTellsAWaitingHiveAndABrokenAnswer(t *testing.T) {
+	const missing = `"recording":0,"not_recording":{"reason":"disk_not_mounted"}`
+	for body, want := range map[string]struct{ waits, fails bool }{
+		missing:                   {waits: true},
+		missing + `,"cameras":[]`: {},
+		`"recording":0,"not_recording":{"reason":"database"}`: {},
+		`"recording":1`: {},
+		`"recording":1,"refusal_rules":"redirect"`:                     {fails: true},
+		`"recording":1,"cameras":[` + strings.Repeat(" ", 1<<16) + `]`: {fails: true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"status":"ok","version":"0.1.14",` + body + `}`))
+		}))
+		h, err := update.HTTPHealth(srv.URL, nil)(context.Background())
+		srv.Close()
+		if h.WaitsForDisk != want.waits || (err != nil) != want.fails {
+			t.Errorf("%.80s: waits %v, %v", body, h.WaitsForDisk, err)
+		}
 	}
 }
 

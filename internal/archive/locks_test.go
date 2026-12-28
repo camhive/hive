@@ -71,6 +71,7 @@ func TestADeletionDuringASealLeavesNoSealedFile(t *testing.T) {
 	plain := filepath.Join(stream, formatFileTime(t0)+".mp4")
 	writeSegment(t, plain, 1)
 	writeSegment(t, filepath.Join(stream, formatFileTime(t0.Add(time.Hour))+".mp4"), 1)
+	watched(t, idx, root)
 	if _, err := idx.Reconcile(ctx, root); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestADeletionDuringASealLeavesNoSealedFile(t *testing.T) {
 			}
 		})
 	}
-	if _, err := idx.Seal(ctx, root, newKey(t).Recipient(), time.Now().Add(time.Hour)); err != nil {
+	if _, err := sealTwice(ctx, idx, root, newKey(t).Recipient()); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{plain, plain + SealedExt} {
@@ -137,10 +138,10 @@ func TestADeletionTakesEveryCopy(t *testing.T) {
 	}
 }
 
-// A file modified further in the future than the engine's writing window
-// is not being written (the engine cannot write in the future): it is
-// filed, and filing does not keep coming back for it. One just ahead (the
-// clock stepped back a moment ago while the engine wrote it) waits.
+// A file whose time is in the future (the clock stepped back since it was
+// written) says nothing about when that was: it waits until it was seen
+// unchanged for the WritingWindow, then it is filed, and filing does not keep
+// coming back for it.
 func TestAFileFromTheFutureIsFiled(t *testing.T) {
 	ctx := context.Background()
 	idx := newIndex(t)
@@ -155,11 +156,14 @@ func TestAFileFromTheFutureIsFiled(t *testing.T) {
 		at := time.Now().Add(by)
 		_ = os.Chtimes(path, at, at)
 	}
-	if _, err := idx.Reconcile(ctx, root); err != nil {
-		t.Fatal(err)
-	}
-	if n, left, err := idx.file(ctx); n != 1 || left != 1 || err != nil || !exists(justAhead) {
-		t.Fatalf("file = %d moved, %d left, %v; want the one a day ahead filed, the one just ahead left", n, left, err)
+	for _, want := range []struct{ moved, left int }{{0, 2}, {2, 0}} {
+		if _, err := idx.Reconcile(ctx, root); err != nil {
+			t.Fatal(err)
+		}
+		if n, left, err := idx.file(ctx); n != want.moved || left != want.left || err != nil {
+			t.Fatalf("file = %d moved, %d left, %v; want %+v", n, left, err, want)
+		}
+		tick(idx, WritingWindow)
 	}
 }
 
@@ -175,8 +179,8 @@ func TestTheHourlyPassesFallHalfAnHourApart(t *testing.T) {
 	idx.now = func() time.Time { return clock }
 	root := t.TempDir()
 	thirtyDays(t, root)
+	watched(t, idx, root)
 	key := newKey(t)
-	later := time.Now().Add(time.Hour)
 	at := func(d time.Duration) (refresh, seal int) {
 		t.Helper()
 		clock = start.Add(d)
@@ -185,7 +189,7 @@ func TestTheHourlyPassesFallHalfAnHourApart(t *testing.T) {
 			t.Fatal(err)
 		}
 		refresh = len(dirs.days())
-		if _, err := idx.Seal(ctx, root, key.Recipient(), later); err != nil {
+		if _, err := sealTwice(ctx, idx, root, key.Recipient()); err != nil {
 			t.Fatal(err)
 		}
 		return refresh, len(dirs.days())

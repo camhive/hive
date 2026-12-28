@@ -100,6 +100,7 @@ type Config struct {
 	Password     string
 	RTSPLogin    bool          // the streams want Username and Password too, with Digest
 	RTSPBasic    bool          // with RTSPLogin: the streams offer Basic alone, as some cheap cameras do
+	RTSPBoth     bool          // with RTSPLogin: the streams offer Digest and Basic, as many cameras do
 	quirkDelay   time.Duration // response delay for Quirky; default 300ms
 	Host         string        // advertised host for RTSP and ONVIF URLs
 	RTSPPort     int
@@ -159,8 +160,11 @@ func (c *Config) validateLogin() error {
 	if c.RTSPLogin && c.Username == "" {
 		return errors.New("camsim: a login for the streams needs a username")
 	}
-	if c.RTSPBasic && !c.RTSPLogin {
+	if (c.RTSPBasic || c.RTSPBoth) && !c.RTSPLogin {
 		return errors.New("camsim: Basic for the streams needs a login for them")
+	}
+	if c.RTSPBasic && c.RTSPBoth {
+		return errors.New("camsim: the streams offer Basic alone or both, not the two")
 	}
 	return nil
 }
@@ -252,8 +256,11 @@ func (c *Config) mediamtxYAML() string {
 	if c.RTSPLogin {
 		// The publishers and the simulator come from this computer, without one.
 		scheme := "digest"
-		if c.RTSPBasic {
+		switch {
+		case c.RTSPBasic:
 			scheme = "basic"
+		case c.RTSPBoth:
+			scheme = "digest, basic"
 		}
 		fmt.Fprintf(&b, "rtspAuthMethods: [%s]\nauthMethod: internal\nauthInternalUsers:\n", scheme)
 		b.WriteString("  - user: any\n    pass: \"\"\n    ips: [127.0.0.1, \"::1\"]\n    permissions:\n      - action: publish\n      - action: api\n")

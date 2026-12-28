@@ -6,8 +6,8 @@ describe("hive activity kinds (#125)", () => {
   it("puts every kind the hive writes in its group; unknown kinds are other", () => {
     const groups: Record<string, string[]> = {
       cameras: ["camera.add", "camera.update", "camera.move", "camera.remove", "camera.address_changed", "camera.identity_changed"],
-      recordings: ["archive.delete", "export.done", "export.failed", "export.running", "recording.stopped", "recording.resumed", "engine.leftover_ended"],
-      updates: ["update.available", "update.requested", "update.applied", "update.rolled_back", "update.needs_package", "update.settings_changed"],
+      recordings: ["archive.delete", "archive.delete_pending", "archive.delete_gave_up", "export.done", "export.failed", "export.running", "recording.stopped", "recording.resumed", "engine.leftover_ended", "engine.hung_restarted", "engine.refused_restarted", "watchdog.restarted", "watchdog.gave_up"],
+      updates: ["update.available", "update.requested", "update.applied", "update.rolled_back", "update.not_rolled_back", "update.needs_package", "update.settings_changed"],
       access: ["local_login.enable", "local_login.disable", "local_login.success", "local_login.failure", "local_login.locked", "session.revoke", "diag.bundle"],
       encryption: ["archive.encryption.enable", "archive.encryption.enable_failed", "archive.encryption.unlock", "archive.encryption.unlock_failed",
         "archive.encryption.lock", "archive.encryption.passphrase_change", "archive.encryption.passphrase_change_failed", "archive.encryption.key_file"],
@@ -20,6 +20,7 @@ describe("hive activity kinds (#125)", () => {
   it("has a group for every kind the app has a label for", () => {
     const labelled = Object.keys(en.hiveActivity.kinds);
     expect(labelled).toContain("update.integrity_failed");
+    expect(labelled).toEqual(expect.arrayContaining(["watchdog.restarted", "watchdog.gave_up", "engine.hung_restarted", "engine.refused_restarted"])); // #283, #290, #294
     expect(labelled.filter((k) => groupOf(k) === "other")).toEqual([]);
   });
 });

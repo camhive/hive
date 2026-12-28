@@ -31,13 +31,19 @@ func (a *api) requireFootage(w http.ResponseWriter) bool {
 	return a.requireArchive(w) && !a.archiveLocked(w)
 }
 
-// playbackFailed answers why the archive reader could not start a span:
-// locked (it was locked while the request was on its way) or unavailable.
+// playbackFailed answers for footage that could not be read before the
+// first byte of it was sent: each reason has a code of its own, as only
+// "engine" is one that may pass.
 func playbackFailed(w http.ResponseWriter, err error) bool {
-	if err == nil {
+	switch {
+	case err == nil:
 		return false
-	}
-	if !lockedError(w, err) {
+	case lockedError(w, err):
+	case errors.Is(err, archive.ErrNoFootage):
+		writeError(w, http.StatusNotFound, "no_footage", "nothing was recorded in this span")
+	case errors.Is(err, archive.ErrDamaged):
+		writeError(w, http.StatusBadGateway, "recording_damaged", "the recording is damaged and cannot be read here")
+	default:
 		writeError(w, http.StatusBadGateway, "engine", "playback unavailable")
 	}
 	return true
@@ -288,8 +294,7 @@ func writeAudio(w http.ResponseWriter, wav []byte, err error, stream string) {
 		writeError(w, http.StatusNotFound, "no_audio", "no sound was recorded")
 	case errors.Is(err, archive.ErrAudioUnsupported):
 		writeError(w, http.StatusUnsupportedMediaType, "audio_unsupported", "the recorded sound format cannot be played yet")
-	case err != nil:
-		writeError(w, http.StatusBadGateway, "engine", "playback unreadable")
+	case playbackFailed(w, err):
 	default:
 		w.Header().Set("Content-Type", "audio/wav")
 		w.Header().Set(servedStreamHeader, stream)

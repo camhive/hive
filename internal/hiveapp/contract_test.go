@@ -51,7 +51,7 @@ func TestHiveOpenAPIListsEveryOfflineReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed := doc.Components.Schemas["NotConnected"].Value.Properties["reason"].Value.Enum
+	listed := doc.Components.Schemas["OfflineReason"].Value.Enum
 	got := make([]pull.Reason, 0, len(listed))
 	for _, v := range listed {
 		got = append(got, pull.Reason(v.(string)))

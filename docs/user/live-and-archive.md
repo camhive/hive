@@ -71,8 +71,17 @@ archive page. It starts live (or at the timeline, when opened with
    red bands as long as it lasted, **storage low** as a red line across the
    bar where it began (it concerns the whole hive, so every camera shows
    it), camera status changes (online/offline) as small grey marks, an
-   *activity* wave (how much the picture changed; a hint, not motion
-   detection) and, for cameras that record sound,
+   *activity* wave (how much the picture changes, compared with the still
+   picture of the same camera around that time: at the bottom while nothing
+   moves, by day and by night, at the top in the day's busiest quarter of an
+   hour; a hint, not motion detection. What moves all day without a pause, such
+   as a busy road, counts as the still picture and stays low; movement of up to
+   an hour and a half is shown whole. Today's last minutes are provisional: a
+   switch to infrared shows as a block for up to 16 minutes, and a longer
+   movement can sink while it goes on and returns to its height after it has
+   paused; a few minutes after it has ended, what was drawn earlier that day
+   can shrink. A patch of sun or a lamp that lasts from a quarter of an hour to
+   a few hours looks like movement) and, for cameras that record sound,
    a *sound level* line, and the playhead; the time it shows, with seconds,
    stands above the bar and follows playback. Hover to read the time under
    the cursor; click to seek. Zoom with the mouse wheel, two fingers or the
@@ -83,12 +92,17 @@ archive page. It starts live (or at the timeline, when opened with
    a minute, with Shift ten minutes.
 4. Clicking a gap jumps to the next recorded moment; if nothing follows, the
    page says so.
-5. **Events (n)** under the timeline lists the day's events, newest first:
-   motion with how long it lasted, storage low, and camera status changes.
-   Click one to play the recording from that moment. Motion that is still
-   going on says *ongoing*. On a hive that
-   [detects persons](person-detection.md#what-the-app-shows), motion with a
-   person has a badge and a picture, and *Persons* lists only those.
+5. **Persons (n)** appears right under the timeline, above the days, when the
+   hive [detected persons](person-detection.md#what-the-app-shows) on that day:
+   their pictures, newest first. Click one to play the recording from just before
+   the person was first seen.
+6. **Events (n)** lists everything that happened that day, newest first: motion
+   with how long it lasted, persons, storage low, and camera status changes.
+   Click one to play the recording from that moment. When an hour has more than
+   one motion without a person, they are one row with their number and their
+   total length; click it to open the single motions. Motion that is still
+   going on says *ongoing* and has a row of its own. On a hive that detects
+   persons, *Persons* lists only those.
 
 ### Motion
 
@@ -114,7 +128,8 @@ camera:
   for the best results.
 
 Short pauses (under 10 seconds) count as one motion, and one motion lasts
-at most 30 minutes; the event list shows which way each was seen.
+at most 30 minutes. The event list says which way they were seen: once above the
+list when it was the same way all day, otherwise at each motion.
 
 Playback streams fragmented MP4 directly from the hive and starts within a
 second or two on the local network. Over the relay it depends on your upstream
@@ -197,18 +212,27 @@ operators included, cannot. It works on the home network without the cloud.
   the number of files and their size. Recordings are files of a few minutes
   (`segment_minutes`); a file that touches the chosen range is deleted
   whole, so the span can be a little wider than chosen, never narrower.
+  A file ends a moment after the next one begins: if your range starts exactly
+  where a file begins, the whole file before it is deleted too, and the preview
+  shows it.
   Both streams (main and sub) always go together.
 - **Delete permanently** deletes right away and frees the space. There is
   no trash and no undo. Deleting *everything* asks you to type the camera's
   name (one camera) or the hive's name first.
 - The file being recorded right now is deleted within minutes, as soon as
-  the hive closes it; the preview and the result say how many there are.
+  the hive closes it; the preview and the result say how many there are. In the
+  first minutes after the hive has started, the last file of a camera that is
+  off counts among them too, and is deleted a little later. When they are gone,
+  the hive's *Activity* page says *Rest of a deletion removed*. A file that the
+  hive cannot remove at once is counted there as well, and the hive tries again.
+  It gives up after about 70 minutes, or earlier when it is restarted often, and
+  the page then says *Rest of a deletion could not be removed*: delete the span
+  again.
   If an export of the footage is still being made, the hive refuses until
   it has finished.
 - Every deletion is recorded in the hive's own action log (who, which
-  cameras, which span, how much), which cannot be deleted. The app does not
-  show that log yet; the owner can read it from the hive's API
-  (`GET /v0/actions`).
+  cameras, which span, how much), which cannot be deleted. The owner reads it
+  on the hive's *Activity* page.
 
 ## Encrypted recordings
 
@@ -226,9 +250,16 @@ encryption…** (it needs hive version 0.1.7 or later).
   you to **Download key file** right away and finishes only after you did;
   keep the file somewhere other than the hive (a USB stick, your password
   manager). The key file alone is useless to a thief. From then on every
-  recording is encrypted a few seconds after its file closes (files are 2
-  minutes long while encryption is on), and so are the recordings and
+  recording is encrypted within about 20 seconds after the next one begins
+  (files are 2 minutes long while encryption is on; the last file before a
+  camera or the hive went off follows a good 2 minutes after that, or after the
+  hive's next start), and so are the recordings and
   exports already on the disk, in the background.
+- **If the computer's clock was set back.** Hives up to v0.1.13 with encryption
+  on lost most of each recording from then on, until the clock had passed the
+  time it showed before: only the first seconds of every 2-minute file were kept.
+  Newer versions keep everything. What was lost cannot be brought back; the
+  short recordings that are left play as usual.
 - **After every restart** of the hive (an update, a power cut) the archive
   is **locked**. The hive records as always and live view works, and the
   timeline still shows when there are recordings, but playback, sound and

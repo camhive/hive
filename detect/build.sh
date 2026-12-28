@@ -59,6 +59,11 @@ log=""
 exec 3>&2 # a failing step still has its output redirected when the trap runs
 trap '[ -z "$log" ] || { tail -40 "$log" >&3; echo "$target failed; the whole log: build/detect${log#/out}" >&3; }' EXIT
 
+# The recorded toolchain or none: another day's Debian packages make other
+# binaries. After a wanted change of the Dockerfile record it anew:
+#   docker run --rm "$(tools/build-detect.sh --image-name)" dpkg-query -W > detect/builder-packages.txt
+dpkg-query -W | diff /detect/builder-packages.txt - >&2 || { echo "the builder image has other packages (>) than detect/builder-packages.txt (<)" >&2; exit 1; }
+
 mkdir -p "$src/ncnn"
 ffmpeg="$(input 'ffmpeg-[0-9.]+[.]tar[.]xz')"
 jpeg="$(input 'libjpeg-turbo-[0-9.]+[.]tar[.]gz')"

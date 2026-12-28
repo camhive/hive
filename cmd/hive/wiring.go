@@ -34,6 +34,7 @@ import (
 	"github.com/camhive/hive/internal/motion"
 	"github.com/camhive/hive/internal/objects"
 	"github.com/camhive/hive/internal/ptz"
+	"github.com/camhive/hive/internal/pulse"
 	"github.com/camhive/hive/internal/recording"
 	"github.com/camhive/hive/internal/retention"
 	"github.com/camhive/hive/internal/store"
@@ -59,6 +60,7 @@ type runtimeParts struct {
 	// recording judges whether the hive records (#172); its alarm goes to
 	// the cloud on the agent's alarm lane, never through the store.
 	recording *recording.Watchdog
+	pulse     *pulse.Pulse // whether the loops that keep the hive recording move (#283)
 	health    *health.Monitor
 	care      *health.Care    // camera care (#163); nil when the video engine is unavailable
 	locator   *locate.Locator // nil when the video engine is unavailable
@@ -108,7 +110,7 @@ func assemble(ctx context.Context, cfg hiveconfig.Config, paths hiveconfig.Paths
 	verifier := auth.NewVerifier(hiveID, keys, auth.WithLicenseValid(licensing.Usable))
 
 	vault := openArchiveKey(paths, log.With("component", "archivekey"))
-	parts := &runtimeParts{close: func() { vault.Lock(); _ = st.Close() }, store: st, vault: vault} // Lock wipes the key
+	parts := &runtimeParts{close: func() { vault.Lock(); _ = st.Close() }, store: st, vault: vault, pulse: pulse.New()} // Lock wipes the key
 	closeOpenEvents(ctx, st, log)
 	parts.motion = motion.NewHub(st.Events(), motion.Options{Logger: log.With("component", "motion"),
 		Observe: parts.observeMotion,
@@ -133,13 +135,13 @@ func assemble(ctx context.Context, cfg hiveconfig.Config, paths hiveconfig.Paths
 	parts.agent.Restore(ctx) // stored revocations, then the license: before anything admits a token (#187)
 	parts.recording = recording.New(recording.Options{ArchiveDir: cfg.ArchiveDir, MountPoint: archiveMountPoint(cfg.ArchiveDir),
 		Stall: stallFor(cfg), Store: st.Probe, Newest: archive.Newest,
-		Online: parts.camerasOnline, Engine: parts.engineDown, OnChange: recordingAlarm(parts.agent, st, log), Logger: log.With("component", "recording")})
+		Online: parts.camerasOnline, Engine: parts.engineDown, OnChange: recordingAlarm(parts.agent, st, log), Step: parts.pulse.Part("recording").Step, Logger: log.With("component", "recording")})
 	deps := hiveapp.Deps{Store: st, Verifier: verifier, Version: version, Notify: func() {}, Logger: log.With("component", "api"), Location: time.Local, PTZ: ptz.New(),
 		Licensed: licensing.Effective, Discovery: hiveapp.ONVIFDiscoverer{},
 		Local:   auth.NewLocalSessions(hiveID, time.Now),    // the owner's emergency login (#57), LAN listener only
 		Updates: updateControl(paths, journal.DefaultDir()), // update settings and "Update now" (#82)
 		Vault:   keyWithEngine{Vault: vault, log: log}, Emit: parts.agent.Emit,
-		Autolock: autolock, Motion: parts.motion, Recording: parts.recording.State, Capabilities: parts.capabilities}
+		Autolock: autolock, Motion: parts.motion, Recording: parts.recording.State, Pulse: parts.pulse.State, Capabilities: parts.capabilities}
 	if eng != nil {
 		deps.Vault = keyWithEngine{Vault: vault, eng: eng, log: log}
 		// Segments only get shorter at run time (encryption, ADR-0019), which
@@ -149,17 +151,20 @@ func assemble(ctx context.Context, cfg hiveconfig.Config, paths hiveconfig.Paths
 			health.CareOptions{Location: time.Local, Segment: time.Duration(cfg.SegmentMinutes) * time.Minute, Logger: log.With("component", "care"),
 				OnDegraded: episodes.begin, OnRecovered: episodes.end})
 		deps.Care = parts.care
-		parts.ingest = ingest.New(st.Cameras(), eng, ingest.Options{Logger: log.With("component", "ingest"), OnStart: parts.care.EngineStarted})
+		parts.ingest = ingest.New(st.Cameras(), eng, ingest.Options{Logger: log.With("component", "ingest"), OnStart: parts.care.EngineStarted,
+			OnHung: recordHungEngine(st, log), Step: parts.pulse.Part("ingest").Step})
+		deps.EngineHangs = parts.ingest.Hangs
 		parts.index = archive.NewIndex(st, archive.WithLogger(log.With("component", "archive")), archive.WithOpener(vault.OpenSegment),
 			archive.WithRecipient(vault.MustSealTo),
 			archive.WithFailed(parts.failedWrite), // parts.disk is made below, before Run
 			archive.WithFiling(filingAfter))
 		parts.archive = cfg.ArchiveDir
-		reader := archive.NewReader(cfg.ArchiveDir, vault.OpenSegment)
+		reader := archive.NewReader(cfg.ArchiveDir, vault.OpenSegment, archive.WithReaderLogger(log.With("component", "archive")))
 		deps.Playback, deps.Thumbnails = hiveapp.ArchiveFetch(reader), reader.Thumbnail
 		parts.objects = parts.newObjects(eng, licensing.Effective, log.With("component", "objects"))
 		deps.Detection = parts.detection
 		deps.Exports = export.NewManager(filepath.Join(paths.Data, "exports"), deps.Playback, st.Exports(), export.WithVault(vault),
+			export.WithTask(func() func() { return parts.pulse.Task("export") }),
 			export.WithKeep(export.Keep{MaxAge: time.Duration(cfg.ExportDays) * 24 * time.Hour, MaxBytes: int64(cfg.ExportMaxGB) << 30}),
 			export.WithOnDone(func(j export.Job) {
 				details, _ := json.Marshal(map[string]any{"camera": j.Request.Camera, "stream": j.Request.Stream, "start": j.Request.Start, "duration_s": int(j.Request.Duration.Seconds()), "status": j.Status, "bytes": j.Bytes, "error": j.Error})
@@ -175,7 +180,8 @@ func assemble(ctx context.Context, cfg hiveconfig.Config, paths hiveconfig.Paths
 		parts.sweeper = retention.New(parts.index, st.Segments(),
 			retention.Policy{DefaultDays: cfg.RetentionDays, CameraDays: st.Cameras().RetentionDays, MinFreeBytes: int64(cfg.MinFreeGB) << 30,
 				MaxDays: func() int { return licensing.Effective().Int(entitlements.RetentionDaysMax) }},
-			storageHooks(retention.Options{ArchiveDir: cfg.ArchiveDir, Logger: log.With("component", "retention"), Exports: deps.Exports},
+			storageHooks(retention.Options{ArchiveDir: cfg.ArchiveDir, Logger: log.With("component", "retention"), Exports: deps.Exports,
+				OnOwnerDeletion: recordOwnerDeletion(st, log)},
 				storageLow, parts.recording.ArchivePresent, func() int64 { return parts.sweeper.Limits().MinFreeBytes >> 30 }, time.Now, log))
 		deps.Deletions = parts.sweeper
 		parts.disk = diskhealth.New(diskhealth.Options{ArchiveDir: cfg.ArchiveDir, EngineLog: filepath.Join(paths.Data, "engine", "mediamtx.log"),
@@ -189,14 +195,20 @@ func assemble(ctx context.Context, cfg hiveconfig.Config, paths hiveconfig.Paths
 		deps.Notify = parts.camerasChanged
 		deps.Index = parts.index
 		deps.Engine = eng
-		parts.health = health.New(st.Cameras(), eng, healthOptions(st, parts.agent, parts.care.Observe, log))
+		watched := healthOptions(st, parts.agent, parts.care.Observe, log)
+		watched.Step = parts.pulse.Part("health").Step
+		parts.health = health.New(st.Cameras(), eng, watched)
 		deps.Health = parts.health
 		parts.locator = newLocator(st, parts, log)
 		deps.Locator = parts.locator
 		parts.agent.SetHealth(parts.health)
 		parts.agent.SetEngine(eng)
 	}
-	deps.Move = &hiveapp.MoveInfo{Paths: paths, ArchiveDir: cfg.ArchiveDir, Moving: datamove.Moving(paths.Data),
+	moving := datamove.Moving(paths.Data)
+	if moving {
+		parts.pulse.Task("move") // until hive move-data starts the hive again
+	}
+	deps.Move = &hiveapp.MoveInfo{Paths: paths, ArchiveDir: cfg.ArchiveDir, Moving: moving,
 		Supported: asInstalledService(systemdUnit, paths.Data)} // also under hive-updater (#172 review 2)
 	parts.handler = hiveapp.NewAPI(deps)
 	parts.deps = deps
@@ -216,11 +228,50 @@ func recordCalm(st *store.Store, log *slog.Logger, c motion.Calming) {
 	}
 }
 
+// recordOwnerDeletion writes to the action log what became of an owner's
+// deletion that had to wait (ADR-0016, #281): archive.delete_pending is what
+// a sweep removed of it and how many files are "pending" still, 0 once
+// nothing is; archive.delete_gave_up is that those "left" stay.
+func recordOwnerDeletion(st *store.Store, log *slog.Logger) func(retention.OwnerDeletion) {
+	return func(d retention.OwnerDeletion) {
+		action, rest := "archive.delete_pending", "pending"
+		if d.GaveUp {
+			action, rest = "archive.delete_gave_up", "left"
+		}
+		details := map[string]any{"to": d.To, "segments": d.Segments, "bytes": d.Bytes, rest: d.Pending}
+		if !d.From.IsZero() {
+			details["from"] = d.From
+		}
+		raw, _ := json.Marshal(details) // plain values: cannot fail
+		if err := st.Actions().Append(context.Background(), store.Action{Actor: "hive", Action: action, Target: d.Camera, Details: raw}); err != nil {
+			log.Error("action log", "err", err)
+		}
+	}
+}
+
 // recordLeftover writes to the action log that the hive ended a video engine
 // which an earlier hive had left behind (#233): nothing was recorded since.
 func recordLeftover(st *store.Store, log *slog.Logger) {
 	if err := st.Actions().Append(context.Background(), store.Action{Actor: "hive", Action: "engine.leftover_ended", Target: "archive"}); err != nil {
 		log.Error("action log", "err", err)
+	}
+}
+
+// recordHungEngine writes to the action log that the video engine did not answer (#290) or
+// took no camera (#294) and is started again, best effort and off the loop's path: that
+// must not wait for the store.
+func recordHungEngine(st *store.Store, log *slog.Logger) func(ingest.Hung) {
+	return func(h ingest.Hung) {
+		action := "engine.hung_restarted"
+		if h.Why == ingest.NoCamera {
+			action = "engine.refused_restarted"
+		}
+		raw, _ := json.Marshal(map[string]any{"silent_s": int(h.Silent.Seconds())})
+		go func() {
+			if err := st.Actions().Append(context.Background(), store.Action{Actor: "hive", Action: action, Target: "archive", At: h.At, Details: raw}); err != nil {
+				log.Warn("action log", "action", action, "err", err)
+			}
+		}()
 	}
 }
 

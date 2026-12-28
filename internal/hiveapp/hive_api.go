@@ -15,9 +15,10 @@ type hiveInfo struct {
 	ArchiveEncryption archivekey.State `json:"archive_encryption"`
 	// NotRecording tells every member the hive does not record (#172).
 	NotRecording *NotRecording `json:"not_recording,omitempty"`
+	Engine       *EngineHangs  `json:"engine,omitempty"`
 }
 
 func (a *api) getHive(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, hiveInfo{Version: a.d.Version, Capabilities: a.d.Capabilities(), ArchiveEncryption: a.vaultState(),
-		NotRecording: a.notRecording(false)})
+		NotRecording: a.notRecording(false), Engine: a.engineHangs()})
 }

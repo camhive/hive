@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,12 +24,23 @@ var ErrNoFootage = errors.New("archive: no footage in the span")
 type Reader struct {
 	root string
 	open SegmentOpener
+	log  *slog.Logger
 }
+
+// ReaderOption customises a Reader.
+type ReaderOption func(*Reader)
+
+// WithReaderLogger is told of recordings that do not play to their end.
+func WithReaderLogger(l *slog.Logger) ReaderOption { return func(r *Reader) { r.log = l } }
 
 // NewReader reads the archive under root (ARCHIVE/<camera>/<stream>/ and
 // its day directories).
-func NewReader(root string, open SegmentOpener) *Reader {
-	return &Reader{root: root, open: followFiled(open)}
+func NewReader(root string, open SegmentOpener, opts ...ReaderOption) *Reader {
+	r := &Reader{root: root, open: followFiled(open), log: slog.New(slog.DiscardHandler)}
+	for _, o := range opts {
+		o(r)
+	}
+	return r
 }
 
 // followFiled opens a segment where it was listed or, when it was filed
@@ -57,7 +69,9 @@ func (r *Reader) Span(ctx context.Context, camera, stream string, start time.Tim
 	if len(segs) == 0 {
 		return nil, ErrNoFootage
 	}
-	return streamOut(ctx, func(w io.Writer) error { return writeSpan(ctx, w, r.open, segs, start, length) })
+	last := segs[len(segs)-1]
+	closed := last.Sealed() || last.Start.Before(all[len(all)-1].Start) // the engine writes the newest
+	return streamOut(ctx, func(w io.Writer) error { return r.writeSpan(ctx, w, segs, closed, start, length) })
 }
 
 // segments lists a stream's segment files that can hold [from, to), oldest

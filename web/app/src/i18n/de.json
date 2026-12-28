@@ -22,6 +22,9 @@
     "code": "Bestätigungscode",
     "confirm": "E-Mail bestätigen",
     "confirmed": "E-Mail bestätigt. Jetzt anmelden.",
+    "resendCode": "Code erneut senden",
+    "resendDone": "Falls {{email}} noch auf die Bestätigung wartet, ist ein neuer Code unterwegs. Ältere Codes gelten dann nicht mehr.",
+    "resendPause": "In einer Minute können Sie wieder einen Code anfordern.",
     "login": "Anmelden",
     "totp": "Authenticator-Code",
     "totpHint": "Oder ein Wiederherstellungscode.",
@@ -121,6 +124,8 @@
     "grant_end_past": "Das Ende muss in der Zukunft liegen.",
     "grant_end_far": "Das Ende darf höchstens 10 Jahre in der Zukunft liegen. Machen Sie die Freigabe stattdessen unbefristet.",
     "moving": "Der Hive zieht auf eine neue Festplatte um; Änderungen warten, bis der Umzug beendet ist.",
+    "no_footage": "Zu dieser Zeit wurde nichts aufgenommen.",
+    "recording_damaged": "Die Aufnahme ist an dieser Stelle beschädigt und lässt sich nicht abspielen. Wählen Sie einen späteren Moment: Die anderen Aufnahmen sind nicht betroffen.",
     "mute_too_long": "Eine Stummschaltung endet in der Zukunft, höchstens 14 Tage ab jetzt."
   },
   "account": {
@@ -285,6 +290,7 @@
     "timeline": "Zeitleiste",
     "noFootageHere": "Zu dieser Zeit gibt es keine Aufnahme; wählen Sie einen markierten Bereich der Leiste.",
     "playbackFailed": "Wiedergabe fehlgeschlagen.",
+    "keyframesFarApart": "Der Browser kann nicht alle Bilder halten, die er für diesen Moment braucht: Die Kamera sendet zu selten Keyframes. Stellen Sie in der Kamera ein kürzeres I-Frame-Intervall ein; dann lassen sich neue Aufnahmen überall abspielen.",
     "export": "Export",
     "exportFromHere": "Ab hier exportieren",
     "exportForm": "Clip exportieren",
@@ -325,9 +331,19 @@
         "camera": "von der Kamera erkannt",
         "frames": "im Bild erkannt"
       },
+      "sourceOfAll": {
+        "camera": "Alle Bewegungen dieses Tages hat die Kamera erkannt.",
+        "frames": "Alle Bewegungen dieses Tages wurden im Bild erkannt."
+      },
+      "motions_one": "{{count}} Bewegung",
+      "motions_other": "{{count}} Bewegungen",
+      "total": "zusammen {{time}}",
       "show": "Anzeigen",
       "all": "Alle",
       "persons": "Personen ({{count}})",
+      "personAt": "Person erkannt um {{time}}",
+      "personSign": "Person erkannt um {{time}}, auf der Zeitleiste",
+      "personsOnTimeline": "Personen auf der Zeitleiste",
       "noPerson": "Keine Person erkannt",
       "motionFrom": "Bewegung ab {{time}}",
       "picture": "Bild der um {{time}} erkannten Person",
@@ -558,8 +574,8 @@
     "deleteNow": "Endgültig löschen",
     "deleted_one": "{{count}} Datei gelöscht ({{size}}).",
     "deleted_other": "{{count}} Dateien gelöscht ({{size}}).",
-    "pendingNote_one": "{{count}} Datei wird noch aufgezeichnet und in wenigen Minuten gelöscht, sobald sie abgeschlossen ist.",
-    "pendingNote_other": "{{count}} Dateien werden noch aufgezeichnet und in wenigen Minuten gelöscht, sobald sie abgeschlossen sind.",
+    "pendingNote_one": "{{count}} Datei wird noch aufgezeichnet oder ließ sich noch nicht entfernen; der Hive löscht sie, sobald es geht.",
+    "pendingNote_other": "{{count}} Dateien werden noch aufgezeichnet oder ließen sich noch nicht entfernen; der Hive löscht sie, sobald es geht.",
     "exportsDeleted_one": "{{count}} Export gelöscht.",
     "exportsDeleted_other": "{{count}} Exporte gelöscht.",
     "thisDay": "Diesen Tag löschen…"
@@ -629,9 +645,29 @@
     "available": "Version {{version}} ist verfügbar.",
     "noneWaiting": "Es wartet kein Update.",
     "updateNow": "Jetzt aktualisieren",
-    "requested": "Angefordert: Der Hive installiert es innerhalb einer Minute und startet neu. Das Ergebnis erscheint im Aktivitätsprotokoll.",
+    "requested": "Angefordert: Der Hive installiert es innerhalb einer Minute und startet neu; nach einem Start läuft er erst 5 Minuten. Das Ergebnis erscheint im Aktivitätsprotokoll.",
+    "putOff": {
+      "starting": "Version {{version}} wartet: Der Hive ist gerade erst gestartet, und sein Updater muss zuerst sehen, welche Kameras aufnehmen. Es geht bis {{time}} Uhr von selbst weiter.",
+      "no_answer": "Version {{version}} wurde verschoben: Der Hive antwortet seinem Updater nicht, der ein fehlerhaftes Update dann nicht bemerken könnte. Der nächste Versuch kommt bis {{time}} Uhr. Der erste Versuch nach zwei Stunden ohne Antwort installiert das Update trotzdem.",
+      "disk": "Version {{version}} wurde verschoben: Die Festplatte mit den Daten des Hives fehlte. Das Update wird erneut versucht, sobald sie wieder da ist, und ohne Vergleich der Kameras installiert, wenn sie einen Tag lang fehlt.",
+      "held": "Version {{version}} wartet: Sie ist auf diesem Computer immer wieder stehen geblieben. Der Hive prüft zuerst, ob die jetzt laufende Version das auch tut; läuft diese eine Stunde lang gut, wird Version {{version}} nicht noch einmal installiert."
+    },
     "lastApplied": "Am {{date}} von {{from}} auf {{to}} aktualisiert.",
     "lastRolledBack": "Version {{to}} lief nicht gut; der Hive ist am {{date}} zu {{from}} zurückgekehrt.",
+    "missing": "Diese Kameras haben vorher aufgenommen, mit Version {{version}} aber nicht:",
+    "missingNoReason": "Die neue Version hat keinen Grund genannt.",
+    "missingSameRule": "Version {{from}} hat dieselbe Regel: Entweder wendet Version {{to}} sie falsch an, oder die Kamera hat sich während des Updates geändert.",
+    "lastStays": {
+      "crashing": "Version {{to}} bleibt immer wieder stehen, und der Hive startet sie jedes Mal neu. Er ist am {{date}} nicht zu Version {{from}} zurückgekehrt, weil diese sich immer wieder beendet hat. Eine neuere Version wird sie ersetzen.",
+      "no_answer": "Version {{to}} bleibt immer wieder stehen, und der Hive startet sie jedes Mal neu. Er ist am {{date}} nicht zu Version {{from}} zurückgekehrt, weil diese ihrem Updater nicht geantwortet hat. Eine neuere Version wird sie ersetzen.",
+      "not_written": "Version {{to}} lief nicht gut, aber der Hive konnte am {{date}} nicht zu Version {{from}} zurückkehren: Sein Updater kann nicht auf die Festplatte schreiben. Er versucht es von selbst wieder. Bitte prüfen Sie die Festplatte des Computers.",
+      "no_version": "Version {{to}} läuft nicht gut, und Version {{from}} ist nicht mehr gespeichert, um zu ihr zurückzukehren ({{date}}). Eine neuere Version wird sie ersetzen."
+    },
+    "notCompared": {
+      "crashing": "Version {{from}} lief nicht richtig: Sie ist immer wieder abgebrochen. Deshalb wurden die Kameras nicht verglichen. Bitte prüfen Sie, ob sie aufnehmen.",
+      "no_answer": "Version {{from}} lief nicht richtig: Sie hat ihrem Updater nicht geantwortet. Deshalb wurden die Kameras nicht verglichen. Bitte prüfen Sie, ob sie aufnehmen.",
+      "waits_for_disk": "Version {{from}} lief nicht richtig: Sie hat einen Tag lang auf die Festplatte mit ihren Daten gewartet. Deshalb wurden die Kameras nicht verglichen. Bitte prüfen Sie, ob sie aufnehmen."
+    },
     "needRestart": "Der Updater dieses Hives ist älter als diese Einstellungen: Änderungen gelten nach einem Neustart des Hive-Dienstes (sudo hive restart). Einen neueren Updater bringt erst eine Paketinstallation.",
     "unsupported": {
       "dev_build": "Dies ist eine Entwicklerversion: Sie aktualisiert sich nie selbst.",
@@ -859,6 +895,8 @@
       "camera.address_changed": "Kamera unter neuer Adresse gefunden",
       "camera.identity_changed": "Unter der Adresse der Kamera antwortet ein anderes Gerät",
       "archive.delete": "Aufnahmen gelöscht",
+      "archive.delete_pending": "Rest einer Löschung entfernt",
+      "archive.delete_gave_up": "Rest einer Löschung ließ sich nicht entfernen",
       "export.done": "Export fertig",
       "export.failed": "Export fehlgeschlagen",
       "export.running": "Export gestartet",
@@ -866,7 +904,9 @@
       "update.requested": "Update angefordert",
       "update.applied": "Update installiert",
       "update.rolled_back": "Update zurückgenommen",
+      "update.not_rolled_back": "Update konnte nicht zurückgenommen werden",
       "update.needs_package": "Update braucht eine Paketinstallation",
+      "update.put_off": "Update verschoben",
       "update.integrity_failed": "Update abgelehnt: seine Dateien wurden nach der Installation verändert",
       "update.settings_changed": "Update-Einstellungen geändert",
       "local_login.enable": "Lokale Anmeldung eingerichtet",
@@ -879,7 +919,11 @@
       "motion.calm_ended": "Bewegungserkennung wieder auf ihrer Empfindlichkeit",
       "recording.stopped": "Aufnahme gestoppt",
       "recording.resumed": "Aufnahme läuft wieder",
-      "engine.leftover_ended": "Eine Video-Engine beendet, die ein früherer Lauf des Hives zurückgelassen hatte"
+      "engine.leftover_ended": "Eine Video-Engine beendet, die ein früherer Lauf des Hives zurückgelassen hatte",
+      "engine.hung_restarted": "Die Video-Engine antwortete nicht und wurde neu gestartet",
+      "engine.refused_restarted": "Die Video-Engine nahm keine Kamera an und wurde neu gestartet",
+      "watchdog.restarted": "Der Hive stand still und wurde neu gestartet",
+      "watchdog.gave_up": "Der Hive steht immer wieder still; vorerst kein weiterer Neustart"
     }
   },
   "install": {
@@ -1127,6 +1171,9 @@
     "stopped": "Aufnahme gestoppt am {{time}}: {{reason}}.",
     "hint": "Bis das behoben ist, wird nichts aufgenommen. Prüfen Sie, ob die Festplatte des Hives angeschlossen und eingebunden ist; die bisherigen Aufnahmen bleiben darauf.",
     "engine": "Bis das behoben ist, wird nichts aufgenommen. `hive status` auf dem Computer des Hives sagt, warum die Video-Engine nicht läuft. Oft belegt ein anderes Programm einen Port, den die Engine braucht: Beenden Sie dieses Programm. Der Hive versucht es weiter und nimmt von selbst wieder auf, sobald die Engine läuft.",
+    "engineDown": "Bis das behoben ist, wird nichts aufgenommen. `hive status` auf dem Computer des Hives sagt, warum. Belegt ein anderes Programm einen Port, den die Engine braucht, beenden Sie dieses Programm. Antwortet die Engine nicht oder nimmt sie keine Kamera an, starten Sie den Computer des Hives neu. Der Hive versucht es weiter und nimmt von selbst wieder auf, sobald er kann.",
+    "engineHangs": "Bis das behoben ist, wird nichts aufgenommen. Die Video-Engine antwortet nicht, und drei Neustarts innerhalb einer Stunde haben nicht geholfen. An Ihren Kameras liegt es nicht. Starten Sie den Computer des Hives neu; passiert es wieder, prüfen Sie die Festplatte des Hives. Der Hive versucht es weiter und nimmt von selbst wieder auf, sobald die Engine antwortet.",
+    "engineRefuses": "Bis das behoben ist, wird nichts aufgenommen. Die Video-Engine antwortet, nimmt aber keine Kamera an, und drei Neustarts innerhalb einer Stunde haben nicht geholfen. An Ihren Kameras liegt es nicht. Starten Sie den Computer des Hives neu; passiert es wieder, prüfen Sie die Festplatte des Hives. Der Hive versucht es weiter und nimmt von selbst wieder auf, sobald die Engine eine Kamera annimmt.",
     "restart": "Die Festplatte ist wieder da, aber der Hive hält noch die alte. Starten Sie den Hive neu (hive restart auf seinem Computer, als root oder Administrator), damit er wieder aufnimmt.",
     "lastWord": "So hat es der Hive zuletzt an Camhive gemeldet; die App erreicht den Hive gerade nicht.",
     "reason": {
@@ -1135,7 +1182,7 @@
       "archive_changed": "der Ordner, in den der Hive aufnimmt, liegt auf einer anderen Festplatte als beim Start des Hives",
       "archive_unwritable": "der Hive kann nicht in den Ordner schreiben, in den er aufnimmt",
       "database": "seine Datenbank meldet Festplattenfehler",
-      "engine_down": "seine Video-Engine läuft nicht",
+      "engine_down": "seine Video-Engine läuft nicht, antwortet nicht oder nimmt keine Kamera an",
       "engine_stalled": "Kameras sind online, aber keine neue Aufnahme hat begonnen",
       "unknown": "der Hive hat keinen Grund genannt"
     }

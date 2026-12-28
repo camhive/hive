@@ -77,6 +77,18 @@ describe("a hive that stopped recording (#172)", () => {
     expect(banner).toHaveTextContent("as the hive last told Camhive");
   });
 
+  it("gives a hint for both when only the cloud says that the engine is down (#290)", async () => {
+    stub({ hive: { online: false, recording_stopped: { since, reason: "engine_down" } } });
+    mount("/hives/hv_1");
+    const banner = await screen.findByTestId("recording-stopped");
+    expect(banner).toHaveTextContent("its video engine does not run, does not answer or takes no camera");
+    expect(banner).toHaveTextContent("If another program holds a port that the engine needs, end that program");
+    expect(banner).toHaveTextContent("If the engine does not answer or takes no camera, restart the hive's computer");
+    await i18n.changeLanguage("de");
+    expect(await screen.findByText(/seine Video-Engine läuft nicht, antwortet nicht oder nimmt keine Kamera an/)).toBeInTheDocument();
+    expect(banner).toHaveTextContent("Antwortet die Engine nicht oder nimmt sie keine Kamera an, starten Sie den Computer des Hives neu");
+  });
+
   it("says what to do about a video engine that does not run, in both languages (#233)", async () => {
     stub({ info: { not_recording: { since, reason: "engine_down" } } });
     mount("/hives/hv_1");
@@ -87,6 +99,35 @@ describe("a hive that stopped recording (#172)", () => {
     await i18n.changeLanguage("de");
     expect(await screen.findByText(/seine Video-Engine läuft nicht/)).toBeInTheDocument();
     expect(banner).toHaveTextContent("sagt, warum die Video-Engine nicht läuft");
+  });
+
+  it("says what to do about a video engine that hangs, not to look for a port (#290)", async () => {
+    stub({ info: { not_recording: { since, reason: "engine_down" }, engine: { restarts: 3, last_restart: { at: since, silent_s: 60 }, silent_s: 400 } } });
+    mount("/hives/hv_1");
+    const banner = await screen.findByTestId("recording-stopped");
+    expect(banner).toHaveTextContent("its video engine does not run");
+    expect(banner).toHaveTextContent("The video engine does not answer");
+    expect(banner).toHaveTextContent("Your cameras are not the cause");
+    expect(banner).not.toHaveTextContent("port");
+    await i18n.changeLanguage("de");
+    expect(await screen.findByText(/Die Video-Engine antwortet nicht/)).toBeInTheDocument();
+  });
+
+  it("says that the video engine takes no camera, and that the cameras are not the cause (#294)", async () => {
+    stub({ info: { not_recording: { since, reason: "engine_down" }, engine: { restarts: 3, last_restart: { at: since, why: "takes_no_camera", silent_s: 300 }, silent_s: 700, why: "takes_no_camera" } } });
+    mount("/hives/hv_1");
+    const banner = await screen.findByTestId("recording-stopped");
+    expect(banner).toHaveTextContent("The video engine answers, but takes no camera");
+    expect(banner).toHaveTextContent("Your cameras are not the cause");
+    expect(banner).not.toHaveTextContent("port");
+    await i18n.changeLanguage("de");
+    expect(await screen.findByText(/Die Video-Engine antwortet, nimmt aber keine Kamera an/)).toBeInTheDocument();
+  });
+
+  it("goes by the port's hint again once the engine that hung answers", async () => {
+    stub({ info: { not_recording: { since, reason: "engine_down" }, engine: { restarts: 1, last_restart: { at: since, silent_s: 60 } } } });
+    mount("/hives/hv_1");
+    expect(await screen.findByTestId("recording-stopped")).toHaveTextContent("another program holds a port");
   });
 
   it("says it in German", async () => {

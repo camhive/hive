@@ -2,8 +2,11 @@ package pull
 
 import (
 	"errors"
+	"io"
+	"maps"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,10 +37,35 @@ func Reasons() []Reason {
 	return []Reason{Unreachable, LoginRefused, LoginDowngrade, StreamMissing, Redirect, NoVideo, Engine, Unknown}
 }
 
+// rules names the rule of the Hive's own behind each Reason that is one: the
+// camera answers, and the Hive does not take it. hive-updater keeps a new
+// version that refuses a Camera by a rule whose name the old version did not
+// announce, and takes back one that does so by a rule both have (ADR-0018,
+// amendment 2026-12-26). So nothing else belongs here, and:
+//   - a rule gets a new name ("redirect-2") when it starts to refuse cameras
+//     that it let through before, for whatever cause, a repaired bug included.
+//     Otherwise every Hive with such a camera goes back;
+//   - it keeps its name when it refuses fewer, or the same.
+var rules = map[Reason]string{
+	LoginDowngrade: "login_downgrade",
+	Redirect:       "redirect",
+}
+
+// Rule is the name of the rule by which the Hive refuses the camera; "" for a
+// Reason that is no refusal.
+func (r Reason) Rule() string { return rules[r] }
+
+// Rules are the names of all rules that this version enforces.
+func Rules() []string { return slices.Sorted(maps.Values(rules)) }
+
 // Failure is an attempt to connect a Stream that ended without video.
 type Failure struct {
 	Reason Reason    `json:"reason"`
 	At     time.Time `json:"last_attempt"`
+	// Unanswered: the camera sent video, and the engine left the attempt to publish it
+	// without an answer (ADR-0002, #294). With the Reason Engine alone it may have
+	// looked at the Stream and refused it.
+	Unanswered bool `json:"-"`
 }
 
 // Errors of a session whose text alone says enough; nothing of the stream's
@@ -78,6 +106,21 @@ func reasonOf(err error, hadVideo bool) Reason {
 		return Unreachable
 	}
 	return Unknown
+}
+
+// unanswered reports an attempt to publish that the engine did not answer: a time-out, a
+// connection that it refused or dropped.
+func unanswered(err error) bool {
+	var engine engineError
+	var network *net.OpError
+	var late liberrors.ErrClientRequestTimedOut
+	return errors.As(err, &engine) && !NoSocket(err) && (errors.As(err, &late) || errors.As(err, &network) || errors.Is(err, io.EOF))
+}
+
+// NoSocket reports whether the Hive could not even open a connection: it is out of files
+// or ports. That says nothing about who was to be asked.
+func NoSocket(err error) bool {
+	return slices.ContainsFunc(noSocketErrors, func(no error) bool { return errors.Is(err, no) })
 }
 
 func reasonOfStatus(code base.StatusCode) Reason {

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -24,8 +25,8 @@ type Simulator struct {
 	log    *slog.Logger
 	cancel context.CancelFunc
 	procs  map[string]*exec.Cmd // by name
+	ended  sync.WaitGroup       // of every process started
 	http   *http.Server
-	done   chan struct{}
 	ptz    *ptzLog
 }
 
@@ -48,7 +49,7 @@ func New(cfg Config, opts ...Option) (*Simulator, error) {
 	if cfg.FFmpegPath, err = lookPath(cfg.FFmpegPath, "ffmpeg"); err != nil {
 		return nil, err
 	}
-	s := &Simulator{cfg: cfg, log: slog.New(slog.DiscardHandler), done: make(chan struct{}), ptz: newPTZLog(), procs: map[string]*exec.Cmd{}}
+	s := &Simulator{cfg: cfg, log: slog.New(slog.DiscardHandler), ptz: newPTZLog(), procs: map[string]*exec.Cmd{}}
 	for _, o := range opts {
 		o(s)
 	}
@@ -176,11 +177,11 @@ func (s *Simulator) spawn(ctx context.Context, name, bin string, args ...string)
 	}
 	s.log.Info("started", "proc", name, "pid", cmd.Process.Pid)
 	s.procs[name] = cmd
-	go func() {
+	s.ended.Go(func() {
 		err := cmd.Wait()
 		_ = logFile.Close()
 		s.log.Info("exited", "proc", name, "err", err)
-	}()
+	})
 	return nil
 }
 
@@ -243,7 +244,9 @@ func waitTCP(ctx context.Context, addr string) error {
 	}
 }
 
-// Stop terminates all processes and servers. Safe to call more than once.
+// Stop terminates all processes and servers and returns when they are gone and
+// their ports free: another simulator may be started on them at once. Safe to
+// call more than once.
 func (s *Simulator) Stop() {
 	if s.cancel != nil {
 		s.cancel()
@@ -260,5 +263,6 @@ func (s *Simulator) Stop() {
 			_ = p.Process.Kill()
 		}
 	}
+	s.ended.Wait()
 	clear(s.procs)
 }

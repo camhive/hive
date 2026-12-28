@@ -48,8 +48,8 @@ func (a *Agent) iceSet(ctx context.Context, args json.RawMessage) protocol.Resul
 	return protocol.Succeed(map[string]any{"applied": applied})
 }
 
-// applyICE hands the servers to the engine when it supports runtime
-// updates; false when there is no engine yet (applied at SetEngine).
+// applyICE hands the servers to the engine, which keeps them for its next starts;
+// false when there is no engine yet (applied at SetEngine).
 func (a *Agent) applyICE(ctx context.Context, doc iceDocument) (bool, error) {
 	a.mu.Lock()
 	eng := a.d.Engine
@@ -61,7 +61,7 @@ func (a *Agent) applyICE(ctx context.Context, doc iceDocument) (bool, error) {
 	return true, up.SetICEServers(ctx, doc.engineServers())
 }
 
-// applyStoredICE replays the last pushed servers (engine start, restart).
+// applyStoredICE gives the engine the last pushed servers, before its first start.
 func (a *Agent) applyStoredICE(ctx context.Context) {
 	if a.d.Store == nil {
 		return

@@ -168,3 +168,43 @@ func TestStoredNamesTheVersionsThatAreThere(t *testing.T) {
 		t.Fatalf("%v, %v", got, err)
 	}
 }
+
+// Selecting a version and remembering why are one step: when the second file cannot
+// be written, the first is as it was, so that the step can be tried again.
+func TestAHalfWrittenChangeIsNone(t *testing.T) {
+	for name, change := range map[string]func(*update.Versions) error{
+		"switch":   func(s *update.Versions) error { return s.Switch(v(t, "0.1.4")) },
+		"rollback": func(s *update.Versions) error { _, err := s.Rollback(); return err },
+		"hold":     func(s *update.Versions) error { _, err := s.Hold(); return err },
+	} {
+		dir, src := t.TempDir(), t.TempDir()
+		s := update.OpenVersions(dir)
+		for _, ver := range []string{"0.1.4", "0.1.5"} {
+			if err := writeBundle(src, ver); err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(s.Add(v(t, ver), src), s.Switch(v(t, ver))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		inTheWay := filepath.Join(dir, "update-state.json.tmp")
+		if err := os.Mkdir(inTheWay, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := change(s); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if cur, err := s.Current(); err != nil || cur.String() != "0.1.5" {
+			t.Errorf("%s: current is %v, %v", name, cur, err)
+		}
+		if err := os.Remove(inTheWay); err != nil {
+			t.Fatal(err)
+		}
+		if err := change(s); err != nil {
+			t.Errorf("%s again: %v", name, err)
+		}
+		if cur, _ := s.Current(); cur.String() != "0.1.4" || slices.ContainsFunc(s.Failed(), func(f update.Version) bool { return f.String() == "0.1.4" }) {
+			t.Errorf("%s again: current is %v, failed %v", name, cur, s.Failed())
+		}
+	}
+}

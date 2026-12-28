@@ -14,6 +14,7 @@ const known = new Set([
   "not_ready", "engine", "unsupported", "camera", "camera_auth", "camera_redirect", "no_audio", "audio_unsupported", "export_running", "camera_mismatch",
   "lan_only", "local_login_disabled", "local_login_rate_limited", "invalid_update_window", "updates_unavailable",
   "archive_locked", "no_thumbnail", "encryption_on", "encryption_off", "wrong_passphrase", "unlock_rate_limited", "moving",
+  "no_footage", "recording_damaged",
 ]);
 
 export function errorKey(err: unknown): string {

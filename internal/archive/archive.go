@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"filippo.io/age"
@@ -31,7 +33,7 @@ type Segment struct {
 	Duration time.Duration // 0 when unknown (file still open or unparsable)
 	Bytes    int64
 	Path     string
-	Complete bool      // not the newest file of its stream, i.e. no longer written
+	Complete bool      // no longer written (writing.go), and not the newest file of its stream
 	Analysis int       // AnalysisVersion of the reading that filled it; 0 when unread
 	Activity *Activity // profile for the timeline; nil when unread or without video
 }
@@ -130,16 +132,20 @@ func formatFileTime(t time.Time) string {
 // AnalysisVersion is the version of how fill reads a segment file. Raise it
 // when that reading changes; settled rows from an older version are read
 // again on the next reconcile. 1: duration from the video track only.
-// 2: and the activity profile (ADR-0015).
+// 2: and the activity profile (ADR-0015). Not raised for #272 (reach.go),
+// which would read every archive again: the older rows are the sum of their
+// video's samples.
 const AnalysisVersion = 2
 
-// Index is the archive index over the store. Reconcile, Seal and File take
-// turns (mu): they rewrite rows from the files, and a row Seal points at a
-// sealed file must not be overwritten by a reconcile that listed the plain
-// one. A segment's file changes place (filed, sealed) or goes (deleted)
-// only under place, which is never held across reading a segment: a deletion
-// waits for a rename, never for a reconcile reading a slow disk. Thumbnails
-// (at most MaxThumbnail) are written, sealed and deleted under it as well.
+// Index is the archive index over the store. Listing the files against the
+// rows, filing a day and putting a seal in place take turns (mu). Nobody holds
+// a lock that these need while a segment is read (#299): a pass of Reconcile
+// lists under mu, then reads and stores one file after the other, and a row is
+// stored only while its file is still where it was listed. A segment's file
+// changes place (filed, sealed) or goes (deleted) only under place, and the
+// row of one that was read is stored under it. Thumbnails (at most
+// MaxThumbnail) are written, sealed and deleted under it as well. mu is taken
+// before place.
 type Index struct {
 	repo    *store.Segments
 	log     *slog.Logger
@@ -156,14 +162,26 @@ type Index struct {
 	sealedDuring func()
 
 	mu    sync.Mutex
-	place sync.Mutex           // renames and removals of segment files, and the row paths they change; no file read
-	days  map[string]time.Time // under mu: day directories as the last reconcile read them, by modification time
-	full  time.Time            // under mu: when the last full reconcile began
+	place sync.Mutex      // renames and removals of segment files, and the rows they change; no file read
+	inUse map[string]use  // under place: the files that the index reads now, by path
+	stuck map[string]bool // under place: those that the log has named for it, until they are sealed, filed or deleted
+
+	passing sync.Mutex           // held by a pass from beginning to end; nobody but another pass needs it
+	days    map[string]time.Time // under passing: day directories as the last pass read them, by modification time
+	full    time.Time            // under passing: when the last full pass began
+	growing map[segKey]*reading  // under passing: the recordings being written, as far as they were read (growing.go)
+	behind  map[string]time.Time // under passing: by stream, the start of the file named ahead of the one being written, already logged
 
 	sealMu   sync.Mutex
 	sealed   map[string]time.Time // under sealMu: day directories the last Seal left without a plain segment
 	sealFull time.Time            // under sealMu: when the last Seal that read every day directory began
 	foreign  map[string]bool      // under sealMu: files named like thumbnails that are none, already logged, by path
+
+	every  atomic.Int64              // the interval of Run; 0: it does not run
+	passed atomic.Pointer[readTimes] // the last pass that succeeded; nil: none yet
+
+	watch   watch    // what the looks at plain files have told (writing.go)
+	crashed sync.Map // by segKey: the size of a file whose reading failed in a bug of ours in this run
 
 	strayMu sync.Mutex               // never held across I/O
 	strays  map[string]stray         // under strayMu: second copies of segments, not indexed, by path
@@ -172,6 +190,10 @@ type Index struct {
 	fileAgain bool      // Run's own: the last File left a segment to file, or failed
 	filedAt   time.Time // Run's own: when File last ran
 }
+
+// readTimes is when a pass began to read the archive and when all it read
+// was in the index.
+type readTimes struct{ began, done time.Time }
 
 // FullEvery is how often Refresh and Seal read every day directory, the
 // unchanged ones too (ADR-0009 addendum): where a file system does not
@@ -182,7 +204,7 @@ const FullEvery = time.Hour
 
 // NewIndex creates an Index backed by s.
 func NewIndex(s *store.Store, opts ...Option) *Index {
-	idx := &Index{repo: s.Segments(), log: slog.New(slog.DiscardHandler), open: OpenPlain, failed: func(error) {}, filing: -1, readDir: os.ReadDir, now: time.Now, fileAgain: true, sealedDuring: func() {}, foundDuring: func() {},
+	idx := &Index{repo: s.Segments(), log: quiet, open: OpenPlain, failed: func(error) {}, filing: -1, readDir: os.ReadDir, now: time.Now, fileAgain: true, behind: map[string]time.Time{}, growing: map[segKey]*reading{}, inUse: map[string]use{}, stuck: map[string]bool{}, sealedDuring: func() {}, foundDuring: func() {},
 		recipient: func() (age.Recipient, error) { return nil, nil }}
 	for _, o := range opts {
 		o(idx)
@@ -195,6 +217,9 @@ type Option func(*Index)
 
 // WithLogger sets the logger.
 func WithLogger(l *slog.Logger) Option { return func(i *Index) { i.log = l } }
+
+// WithClock sets the clock; the default is time.Now.
+func WithClock(now func() time.Time) Option { return func(i *Index) { i.now = now } }
 
 // WithFailed is told every reconcile of Run that failed: the disk's
 // health counts the failed writes among them (#155).
@@ -299,6 +324,7 @@ func (i *Index) Usage(ctx context.Context) (store.Usage, error) { return i.repo.
 // changed (Refresh, in full every FullEvery), and files closed segments
 // into their day directories as WithFiling says, until ctx is cancelled.
 func (i *Index) Run(ctx context.Context, root string, interval time.Duration) {
+	i.every.Store(int64(interval))
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	began := i.now()
@@ -365,8 +391,8 @@ func (i *Index) fileNow(ctx context.Context) {
 
 // Reconcile reads the whole archive under root and makes the index match
 // the files: new files are indexed (duration parsed from the fMP4), rows
-// without files are removed, the newest file of each stream is marked
-// incomplete, and a row whose file moved (filed into its day directory)
+// without files are removed, files still being written and the newest of
+// each stream are marked incomplete, and a row whose file moved (filed into its day directory)
 // follows it without the file being read again. It is idempotent.
 // A missing root is an empty archive only while the index is empty too;
 // otherwise it is ErrRootMissing and nothing is removed, and so is a root
@@ -386,35 +412,78 @@ func (i *Index) Refresh(ctx context.Context, root string) (Report, error) {
 }
 
 func (i *Index) reconcile(ctx context.Context, root string, scoped bool) (Report, error) {
+	i.passing.Lock()
+	defer i.passing.Unlock()
+	began := i.now()
+	full := !scoped || began.Sub(i.full) >= FullEvery
+	l, rep, err := i.list(ctx, root, full)
+	if err != nil {
+		return rep, err
+	}
+	for _, u := range l.unread {
+		if err := i.read(ctx, u, &rep); err != nil {
+			return rep, err
+		}
+	}
+	i.passed.Store(&readTimes{began: began, done: i.now()})
+	if l.none {
+		return rep, nil
+	}
+	i.days = daysWithout(l.tree, nil, began) // only after success: a failed pass reads again what changed
+	i.noteStrays(l.tree, l.left)
+	i.noteOrphans(l.tree, l.all)
+	if full {
+		i.full = began
+	}
+	return rep, nil
+}
+
+// listing is what a pass found when it listed the archive.
+type listing struct {
+	none   bool // there is no archive yet
+	tree   tree
+	all    []Segment // every file of a segment
+	left   []Segment // those that are second copies
+	unread []unread
+}
+
+// unread is a segment whose file is not as its row says, or has none.
+type unread struct {
+	Segment
+	had     bool  // it has a row
+	was     int64 // the size in that row
+	written bool  // the engine may still write it
+	newest  bool  // of its stream
+}
+
+// list lists the archive and brings the rows in line with it as far as no
+// file has to be read for that.
+func (i *Index) list(ctx context.Context, root string, full bool) (listing, Report, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	existing, err := i.repo.All(ctx)
 	if err != nil {
-		return Report{}, err
+		return listing{}, Report{}, err
 	}
-	began := i.now()
 	var unchanged func(string, time.Time) bool
-	if scoped && began.Sub(i.full) < FullEvery {
+	if !full {
 		unchanged = i.unchangedSince(existing)
 	}
-	t, scanErr := i.readTree(root, unchanged)
-	all := t.found(existing)
-	found, left := oneEachLeft(all)
-	markIncomplete(found)
-	if err := refused(root, scanErr, len(found), len(existing)); err != nil || scanErr != nil {
-		return Report{}, err
+	var l listing
+	var scanErr error
+	l.tree, scanErr = i.readTree(root, unchanged)
+	l.all = l.tree.found(existing)
+	var found []Segment
+	found, l.left = oneEachLeft(l.all)
+	now := i.now()
+	i.markOpen(found, existing, now)
+	if err := refused(root, scanErr, len(found), len(existing)); err != nil {
+		return listing{}, Report{}, err
 	}
-	rep, err := i.match(ctx, found, existing)
-	if err != nil {
-		return rep, err
-	}
-	i.days = daysWithout(t, nil, began) // only after success: a failed pass reads again what changed
-	i.noteStrays(t, left)
-	i.noteOrphans(t, all)
-	if unchanged == nil {
-		i.full = began
-	}
-	return rep, nil
+	l.none = scanErr != nil // no archive yet: read, and empty
+	i.forget(found, now)
+	rep, err := i.match(ctx, &l, found, existing, now)
+	return l, rep, err
 }
 
 // stray is a second copy of a segment: which segment, how big.
@@ -493,75 +562,113 @@ func refused(root string, scanErr error, found, rows int) error {
 	return nil
 }
 
-// match makes the rows describe found: rows for new or changed files,
-// none for files that are gone.
-func (i *Index) match(ctx context.Context, found []Segment, existing []store.SegmentRow) (Report, error) {
+// match makes the rows describe found: none for files that are gone, and for
+// those that are as their row says only where they lie and whether they are
+// closed. The others are l's unread.
+func (i *Index) match(ctx context.Context, l *listing, found []Segment, existing []store.SegmentRow, now time.Time) (Report, error) {
 	byKey := make(map[segKey]store.SegmentRow, len(existing))
 	for _, r := range existing {
 		byKey[key(r.Camera, r.Stream, r.Start)] = r
 	}
-	rep, seen, err := i.indexFound(ctx, found, byKey)
-	if err != nil {
-		return rep, err
-	}
-	for k, r := range byKey {
-		if seen[k] {
+	var rep Report
+	newest := newestOfStreams(found)
+	for n, seg := range found {
+		k := key(seg.Camera, seg.Stream, seg.Start)
+		old, had := byKey[k]
+		delete(byKey, k)
+		if !had || !read(old, seg) && !i.crashedOn(seg) {
+			l.unread = append(l.unread, unread{Segment: seg, had: had, was: old.Bytes, written: i.written(seg, now), newest: newest[streamKey(seg)] == n})
 			continue
 		}
-		if err := i.repo.Delete(ctx, r.Camera, r.Stream, r.Start); err != nil {
+		if old.Path == seg.Path && old.Complete == seg.Complete {
+			continue
+		}
+		old.Path, old.Complete = seg.Path, seg.Complete // filed, or closed since
+		if err := i.repo.Upsert(ctx, old); err != nil {
 			return rep, err
+		}
+		rep.Updated++
+	}
+	err := i.dropGone(ctx, byKey, &rep)
+	return rep, err
+}
+
+// dropGone deletes the rows of files that are gone.
+func (i *Index) dropGone(ctx context.Context, gone map[segKey]store.SegmentRow, rep *Report) error {
+	for _, r := range gone {
+		if err := i.repo.Delete(ctx, r.Camera, r.Stream, r.Start); err != nil {
+			return err
 		}
 		rep.Removed++
 	}
-	return rep, nil
+	return nil
 }
 
-// indexFound upserts files that are new or still changing; settled rows
-// (complete, same size and path) are left alone so their file is not re-read.
-func (i *Index) indexFound(ctx context.Context, found []Segment, byKey map[segKey]store.SegmentRow) (Report, map[segKey]bool, error) {
-	var rep Report
-	seen := make(map[segKey]bool, len(found))
-	for _, seg := range found {
-		k := key(seg.Camera, seg.Stream, seg.Start)
-		seen[k] = true
-		old, had := byKey[k]
-		changed, err := i.indexOne(ctx, seg, old, had)
-		switch {
-		case err != nil:
-			return rep, seen, err
-		case !changed:
-		case had:
-			rep.Updated++
-		default:
-			rep.Added++
-		}
+// read fills the row of a segment from its file and stores it.
+func (i *Index) read(ctx context.Context, u unread, rep *Report) error {
+	so, readErr := i.fillOn(&u.Segment, i.growing[key(u.Camera, u.Stream, u.Start)])
+	i.remember(u, so)
+	stored, err := i.store(ctx, u.Segment)
+	switch {
+	case err != nil:
+		return err
+	case !stored:
+		return nil // deleted, filed or sealed since it was listed: the next pass lists it as it is
+	case u.had:
+		rep.Updated++
+	default:
+		rep.Added++
 	}
-	return rep, seen, nil
+	if errors.Is(readErr, ErrLocked) {
+		i.log.Debug("segment sealed and the archive locked: read once unlocked", "path", u.Path)
+	} else if readErr != nil {
+		i.log.Warn("segment unreadable", "path", u.Path, "err", readErr)
+	}
+	return nil
 }
 
-// indexOne brings one segment's row in line with its file and says
-// whether the row changed: a settled row only follows its file's path, any
-// other is filled from the file.
-func (i *Index) indexOne(ctx context.Context, seg Segment, old store.SegmentRow, had bool) (bool, error) {
-	if had && settled(old, seg) {
-		if old.Path == seg.Path {
-			return false, nil
-		}
-		return true, i.repo.SetPath(ctx, seg.Camera, seg.Stream, seg.Start, seg.Path) // filed: the row follows its file
+// remember keeps how far a segment that is being written was read: the newest
+// of its stream or one that has grown, so that the first pass over an archive
+// that has no index, where every file could still be written, does not
+// remember them all.
+func (i *Index) remember(u unread, so *reading) {
+	k := key(u.Camera, u.Stream, u.Start)
+	delete(i.growing, k)
+	if so != nil && u.written && (u.newest || u.had && u.was != u.Bytes) {
+		i.growing[k] = so
 	}
-	if err := i.fill(&seg); errors.Is(err, ErrLocked) {
-		i.log.Debug("segment sealed and the archive locked: read once unlocked", "path", seg.Path)
-	} else if err != nil {
-		i.log.Warn("segment unreadable", "path", seg.Path, "err", err)
+}
+
+// store stores the row of a segment that was read, unless its file is no
+// longer where it was: then its row is somebody else's, or gone with it.
+func (i *Index) store(ctx context.Context, seg Segment) (bool, error) {
+	i.place.Lock()
+	defer i.place.Unlock()
+	if _, err := os.Lstat(seg.Path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
 	}
 	return true, i.repo.Upsert(ctx, toRow(seg))
 }
 
-// settled says a row already describes the file as the current reading
-// would: complete, same size, filled by this AnalysisVersion. A settled
-// row whose file moved needs only its path.
-func settled(old store.SegmentRow, seg Segment) bool {
-	return old.Complete && old.Bytes == seg.Bytes && old.Analysis == AnalysisVersion
+// written says whether the engine may still write a segment, by the last look
+// at it.
+func (i *Index) written(seg Segment, now time.Time) bool {
+	_, closed := i.watch.of(seg, now)
+	return !seg.Complete && !closed
+}
+
+// read says a row already describes the file as the current reading would:
+// same size, filled by this AnalysisVersion. When such a file moved or was
+// closed, only the row changes; the file is not read again.
+func read(old store.SegmentRow, seg Segment) bool {
+	return old.Bytes == seg.Bytes && old.Analysis == AnalysisVersion
+}
+
+// crashedOn says a bug of ours has already failed the reading of the file as
+// it is, in this run of the hive.
+func (i *Index) crashedOn(seg Segment) bool {
+	size, ok := i.crashed.Load(key(seg.Camera, seg.Stream, seg.Start))
+	return ok && size == seg.Bytes
 }
 
 // segKey names one segment: its camera, stream and start.
@@ -574,44 +681,157 @@ func key(camera, stream string, start time.Time) segKey {
 	return segKey{camera: camera, stream: stream, start: start.UnixNano()}
 }
 
-// fill reads size (as stored, sealed or not) and duration from the file.
+// fill reads size (as stored, sealed or not), duration and profile from the
+// file. A damaged one is as long as its headers say, up to the damage if they
+// show it: in a sealed one they may not, and then a seek plays what lies
+// behind it. It is not read again unless it changes, but when its reading
+// failed in a bug of ours: then by the next run of the hive, which may be a
+// version without the bug.
 func (i *Index) fill(seg *Segment) error {
-	st, err := os.Stat(seg.Path)
-	if err != nil {
-		return err
-	}
-	seg.Bytes = st.Size()
-	f, err := i.open(*seg)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	data := make([]byte, f.Size())
-	if err := readAt(f, data, 0); err != nil {
-		return err
-	}
-	d, err := FMP4Duration(data)
-	if err != nil {
-		return err
-	}
-	seg.Duration, seg.Analysis = d, AnalysisVersion
-	if a, err := ActivityOf(data); err == nil {
-		seg.Activity = &a
-	}
-	return nil
+	_, err := i.fillOn(seg, nil)
+	return err
 }
 
-// markIncomplete flags the newest segment of every stream as still open,
-// unless it is sealed: only a closed segment is sealed.
-func markIncomplete(segs []Segment) {
+// fillOn is fill, going on from so (readFile).
+func (i *Index) fillOn(seg *Segment, so *reading) (*reading, error) {
+	k, log := key(seg.Camera, seg.Stream, seg.Start), i.log
+	if _, told := i.crashed.Load(k); told { // it grows, and fails again at every pass
+		log = quiet
+	}
+	defer i.use(seg.Path)()
+	var m measured
+	err := unharmed(log, &seg.Path, func() (err error) {
+		so, m, err = i.readFile(seg, so)
+		return err
+	})
+	if err != nil && !errors.Is(err, ErrDamaged) {
+		return so, err
+	}
+	if seg.Duration = m.duration; err != nil {
+		seg.Duration = i.lengthOf(quiet, *seg)
+	}
+	if errors.Is(err, errCrashed) {
+		i.crashed.Store(k, seg.Bytes)
+		return nil, nil // unharmed has told, and so may be half of a fragment further
+	}
+	seg.Activity, seg.Analysis = m.activity, AnalysisVersion
+	if err != nil {
+		i.log.Warn("a recording does not play to its end: it is damaged", "path", seg.Path, "plays", m.duration.Round(time.Millisecond), "err", err)
+	}
+	return so, nil
+}
+
+// use notes that the index reads the file at path until done is called:
+// Windows does not let go of a file that is open, so it is not put anywhere
+// else meanwhile.
+func (i *Index) use(path string) (done func()) {
+	add := func(n int) {
+		i.place.Lock()
+		defer i.place.Unlock()
+		u, ok := i.inUse[path]
+		if !ok {
+			u.since = i.now()
+		}
+		if u.readings += n; u.readings == 0 {
+			delete(i.inUse, path)
+			return
+		}
+		i.inUse[path] = u
+	}
+	add(1)
+	return func() { add(-1) }
+}
+
+// use is a file that the index reads: how many readings it has now, and since
+// when it has had one.
+type use struct {
+	readings int
+	since    time.Time
+}
+
+// inUseTooLong is how long a file may be read before the log says that this
+// keeps it from being sealed or filed. The longest segment, an hour of 4K at 38
+// Mbit/s, is 17 GB: a disk that reads 19 MB/s is done with it by then.
+const inUseTooLong = 15 * time.Minute
+
+// busy says whether the index reads the file at path, so that it stays where it
+// is and as it is. Once that has lasted too long it says so in the log, one
+// time. It is called under place.
+func (i *Index) busy(path string) bool {
+	u, ok := i.inUse[path]
+	if !ok {
+		return false
+	}
+	if lasts := i.now().Sub(u.since); lasts >= inUseTooLong && !i.stuck[path] {
+		i.stuck[path] = true
+		i.log.Warn("a recording is still being read; it is neither sealed nor filed until that ends", "path", path, "for", lasts)
+	}
+	return true
+}
+
+// freed says in the log what became of the file at path after all, if busy has
+// named it there. It is called under place.
+func (i *Index) freed(path, done string) {
+	if i.stuck[path] {
+		delete(i.stuck, path)
+		i.log.Info("a recording that was read for too long is "+done+" after all", "path", path)
+	}
+}
+
+// markOpen marks the segments that are closed as complete: the sealed ones,
+// those whose row says so of a file that has not changed since, and those a
+// look at the file finds closed (writing.go). The newest of a stream is not
+// closed by a look, so that the last recording of a camera that
+// went away stays where the watchdog looks for it and the rules of retention
+// leave it.
+func (i *Index) markOpen(segs []Segment, rows []store.SegmentRow, now time.Time) {
+	asRead := closedAsIn(rows)
+	i.lookAt(segs, now, asRead)
 	newest := newestOfStreams(segs)
-	for k := range segs {
-		segs[k].Complete = segs[k].Sealed() || newest[streamKey(segs[k])] != k
+	for k, seg := range segs {
+		first := newest[streamKey(seg)]
+		if seg.Sealed() || asRead(seg) {
+			segs[k].Complete = true
+			continue
+		}
+		s, closed := i.watch.of(seg, now)
+		segs[k].Complete = closed && first != k
+		if !closed && first != k {
+			i.noteBehind(seg, s, segs[first])
+		}
 	}
 }
 
-// newestOfStreams is the index in segs of each stream's latest segment:
-// the only one the engine may still write.
+// closedAsIn says of a segment whether its row calls it complete and has the
+// size its file has now.
+func closedAsIn(rows []store.SegmentRow) func(Segment) bool {
+	read := make(map[segKey]int64, len(rows))
+	for _, r := range rows {
+		if r.Complete {
+			read[key(r.Camera, r.Stream, r.Start)] = r.Bytes
+		}
+	}
+	return func(s Segment) bool {
+		bytes, ok := read[key(s.Camera, s.Stream, s.Start)]
+		return ok && bytes == s.Bytes
+	}
+}
+
+// noteBehind logs, once for each file named ahead, that a file grows although
+// another one of its stream, which does not, has a later name (#278).
+func (i *Index) noteBehind(seg Segment, s sight, ahead Segment) {
+	k := streamKey(seg)
+	a, _ := i.watch.of(ahead, s.seen)
+	if !s.grown || !s.since.After(a.since) || i.behind[k].Equal(ahead.Start) {
+		return
+	}
+	i.behind[k] = ahead.Start
+	i.log.Warn("the recording being written has an earlier name than another one of its stream: the computer's clock was set back, or that file was put there by hand; both are kept, under the times in their names",
+		"path", seg.Path, "ahead", ahead.Path)
+}
+
+// newestOfStreams is the index in segs of each stream's latest segment by
+// name. The engine writes it, unless the clock stepped back.
 func newestOfStreams(segs []Segment) map[string]int {
 	newest := map[string]int{}
 	for k, seg := range segs {

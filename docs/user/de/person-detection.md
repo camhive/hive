@@ -68,20 +68,39 @@ keine Markierung, keinen Filter und keine Auswahl bei den Benachrichtigungen.
 
 ## Was die App zeigt
 
-Öffnen Sie eine Kamera und unter der Zeitleiste **Ereignisse**:
+Öffnen Sie eine Kamera. Ein Tag, an dem der Hive Personen erkannt hat, zeigt sie
+an drei Stellen, und jede spielt die Aufnahme ab fünf Sekunden vor dem Moment, in
+dem die Person zuerst zu sehen war. So sehen Sie, wie sie ins Bild kommt:
 
-- **Die Markierung.** Bei Bewegung, in der der Hive eine Person erkannt hat,
-  steht *Person erkannt*, mit der Zeit, zu der die Person zuerst zu sehen war;
-  darunter steht die Bewegung, zu der sie gehört. Ein Klick spielt die Aufnahme
-  ab diesem Moment. Die Zeitleiste zeigt an derselben Stelle ein kleines Zeichen
-  einer Person.
-- **Das Bild.** Daneben steht der Ausschnitt mit der Person, und zwar der, bei
-  dem sich der Hive in dieser Bewegung am sichersten war. Solange die Aufnahmen
-  gesperrt sind, bleiben die Bilder verborgen; dass eine Person erkannt wurde,
-  bleibt sichtbar.
-- **Der Filter.** *Personen (n)* zeigt nur die Bewegungen mit einer Person,
-  *Alle* wieder alles. Gibt es an diesem Tag keine, steht dort *Keine Person
-  erkannt*, und das heißt nicht mehr als [oben](#personenerkennung).
+- **Die Bilder.** *Personen (n)*, direkt unter der Zeitleiste und über den
+  Tagen, zeigt von jeder Person den Ausschnitt, die neuesten zuerst, mit der
+  Zeit, zu der die Person zuerst zu sehen war. Wenn sich die Kamera live öffnet,
+  zeigt ein Handy die Bilder unter der Zeitleiste; am Computer ist meist nur ihr
+  oberer Rand zu sehen, und die ganze Reihe steht ein Stück weiter unten.
+  Klicken oder tippen Sie auf ein Bild, um abzuspielen. Die Reihe lässt sich zur
+  Seite schieben, wenn nicht alle hineinpassen; mit der Tastatur führt Tab
+  hinein, und die Pfeiltasten führen an ihr entlang. Jeder Ausschnitt ist der,
+  bei dem sich der Hive in dieser Bewegung am sichersten war, und solange die
+  Bewegung andauert, kann ein besserer an seine Stelle treten. Ein kleiner
+  Ausschnitt bleibt klein: Einen größeren bewahrt der Hive nicht auf.
+- **Das Zeichen auf der Zeitleiste.** Wo die Person zuerst zu sehen war, steht
+  ein kleines Zeichen einer Person. Mit der Maus darauf, oder wenn Sie es mit
+  Tab und den Pfeiltasten erreichen, zeigt es das Bild, bis Sie die Seite
+  verschieben; ein Klick spielt ab. Auf dem Handy spielt ein Tippen sofort ab,
+  und die Reihe darunter rückt zu dem Bild. Zeichen, die übereinander lägen,
+  werden weggelassen; hineingezoomt sehen Sie alle.
+- **Die Ereignisliste.** Unter **Ereignisse** steht bei Bewegung mit einer Person
+  *Person erkannt*, mit ihrem Bild, der Zeit, zu der die Person zuerst zu sehen
+  war, und darunter der Bewegung, zu der sie gehört. *Personen (n)* zeigt nur
+  diese, *Alle* wieder alles. Gibt es an diesem Tag keine, steht dort *Keine
+  Person erkannt*, und das heißt nicht mehr als [oben](#personenerkennung).
+
+Solange die Aufnahmen gesperrt sind, bleiben die Bilder verborgen: Statt der
+Reihe sagt eine Zeile, wie viele Personen es sind, und der Besitzer kann von
+dort entsperren. Die Zeichen auf der Zeitleiste und die Ereignisliste zeigen
+weiterhin, wann eine Person erkannt wurde. Ab und zu steht statt des Ausschnitts
+nur das Zeichen einer Person; es spielt die Aufnahme ab wie jedes andere. Siehe
+[Eine Person ohne Bild](#eine-person-ohne-bild).
 
 Personen, mit denen Sie eine Kamera teilen, sehen bei dieser Kamera dasselbe.
 
@@ -202,6 +221,40 @@ Kamera](cameras.md#personenerkennung-und-das-video-der-kamera).
 - Sonst suchen Sie im [Log des Hives](troubleshooting.md#logs) nach
   `object detect`: Diese Zeilen sagen, ob der Detektor läuft, und wenn nicht,
   warum.
+
+## Eine Person ohne Bild
+
+Der Ausschnitt wird nur neben einer Aufnahme desselben Moments aufbewahrt. Hat
+der Hive keine, zum Beispiel weil die Kamera gerade ausgefallen war, oder kann er
+den Ausschnitt nicht schreiben, zeigt die App an seiner Stelle das Zeichen einer
+Person. Die Bewegung, die Zeit und alles, was aufgenommen wurde, sind da wie
+sonst auch.
+
+Hives bis v0.1.13 konnten den Ausschnitt auch verlieren, während sie aufnahmen:
+solange im Archiv eine Aufnahme aus der Zukunft lag, die eine zeitweise
+vorgehende Computeruhr hinterlassen hatte, oder auf einem Datenträger, der die
+Zeit einer Datei nicht nachführt, während sie geschrieben wird. Neuere Versionen
+verlieren weniger, aber noch immer einige:
+
+- Wird die Uhr des Computers zurückgestellt, können die Ausschnitte fehlen, bis
+  der Hive seine nächste Aufnahmedatei beginnt. Das dauert höchstens 10 Minuten,
+  sofern Sie die Länge der Dateien (`segment_minutes`) nicht geändert haben, und
+  bei verschlüsselten Aufnahmen höchstens 2 Minuten.
+- Manche Datenträger, am ehesten Netzlaufwerke, zeigen weder die Zeit noch die
+  Größe einer Datei an, die gerade geschrieben wird. Dort kann der Hive nicht
+  erkennen, dass er aufnimmt.
+
+Ein verlorener Ausschnitt lässt sich nicht nachträglich herstellen; spielen Sie
+stattdessen die Aufnahme ab.
+
+Neuere Versionen nennen auch den Grund. Etwa eine Minute nach dem Ende der
+Bewegung steht im [Log des Hives](troubleshooting.md#logs) eine Zeile
+`a person without a picture` mit der Kamera, der Zeit und unter `err` dem Grund.
+Unter Linux:
+
+```bash
+journalctl -u camhive-hive | grep "a person without a picture"
+```
 
 ## Welches Linux
 

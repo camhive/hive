@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/camhive/hive/internal/domain/camera"
 	"github.com/camhive/hive/internal/ingest"
+	"github.com/camhive/hive/internal/pulse"
 	"github.com/camhive/hive/internal/video"
 )
 
@@ -375,3 +378,85 @@ func TestReconcileAnalysesTheSubStreamOrElseTheMain(t *testing.T) {
 		}
 	}
 }
+
+// stuckStore answers until it is stuck, and then not at all, like a database
+// whose one connection never comes back.
+type stuckStore struct {
+	memStore
+	stuck atomic.Bool
+}
+
+func (s *stuckStore) List(ctx context.Context) ([]camera.Camera, error) {
+	if s.stuck.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.memStore.List(ctx)
+}
+
+// slowEngine takes its time for every source, like an engine that does not answer.
+type slowEngine struct{ *fakeEngine }
+
+func (e slowEngine) AddSource(ctx context.Context, src video.Source) error {
+	time.Sleep(10 * time.Second)
+	return e.fakeEngine.AddSource(ctx, src)
+}
+
+func (e slowEngine) RemoveSource(ctx context.Context, cam video.CameraID, stream video.Stream) error {
+	time.Sleep(10 * time.Second)
+	return e.fakeEngine.RemoveSource(ctx, cam, stream)
+}
+
+// #283: the loop says that it moves while there is nothing to do and while an
+// engine that hangs makes every source take long; not when the store never
+// answers.
+func TestRunSaysThatItMoves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		st := &stuckStore{}
+		p := pulse.New()
+		i := ingest.New(st, slowEngine{newFakeEngine()}, ingest.Options{Step: p.Part("ingest").Step})
+		go i.Run(ctx)
+		time.Sleep(time.Hour)
+		if s := p.State(); s.Stalled != "" {
+			t.Fatalf("idle: %+v", s)
+		}
+		cams := make([]camera.Camera, 0, 40)
+		for n := range 40 { // 400 s for one round
+			cams = append(cams, cam(t, "c"+strconv.Itoa(n), true, false))
+		}
+		for what, have := range [][]camera.Camera{cams, nil} { // added, then removed
+			st.set(have...)
+			for range 60 {
+				time.Sleep(time.Minute)
+				if s := p.State(); s.Stalled != "" {
+					t.Fatalf("a slow engine (%d): %+v", what, s)
+				}
+			}
+		}
+		st.stuck.Store(true)
+		time.Sleep(20 * time.Minute)
+		if s := p.State(); s.Stalled != "ingest" {
+			t.Fatalf("a store that hangs: %+v", s)
+		}
+	})
+}
+
+// An engine that cannot start (a port that is taken) is no hang.
+func TestRunMovesWhileNoEngineStarts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		p := pulse.New()
+		go ingest.New(&memStore{}, neverStarts{newFakeEngine()}, ingest.Options{Step: p.Part("ingest").Step}).Run(ctx)
+		time.Sleep(time.Hour)
+		if s := p.State(); s.Stalled != "" {
+			t.Fatalf("%+v", s)
+		}
+	})
+}
+
+type neverStarts struct{ *fakeEngine }
+
+func (neverStarts) Start(context.Context) error { return errors.New("port 9997/tcp is not free") }

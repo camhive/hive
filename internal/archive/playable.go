@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
@@ -28,12 +29,12 @@ func CopyPlayable(w io.Writer, r io.Reader) error {
 		return err
 	}
 	for {
-		box, typ, err := readBox(r)
+		box, typ, err := readBox(r, maxSpanFragmentBytes)
 		if err != nil {
 			return endOfInput(err)
 		}
 		if typ == "moof" {
-			mdat, _, err := readBox(r)
+			mdat, _, err := readBox(r, maxSpanFragmentBytes)
 			if err != nil {
 				return endOfInput(err)
 			}
@@ -53,8 +54,8 @@ func readInit(r io.Reader) (keep map[int]bool, init []byte, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	var in fmp4.Init
-	if err := in.Unmarshal(bytes.NewReader(raw)); err != nil {
+	in, err := decodeInit(raw)
+	if err != nil {
 		return nil, nil, err
 	}
 	out := fmp4.Init{UserData: in.UserData}
@@ -79,7 +80,7 @@ func readInit(r io.Reader) (keep map[int]bool, init []byte, err error) {
 func readHeader(r io.Reader) ([]byte, error) {
 	var raw []byte
 	for {
-		box, typ, err := readBox(r)
+		box, typ, err := readBox(r, maxHeaderBytes-len(raw))
 		if err != nil {
 			return nil, err
 		}
@@ -96,8 +97,8 @@ func readHeader(r io.Reader) ([]byte, error) {
 // filterParts rewrites a moof+mdat pair with only the kept tracks; a pair it
 // cannot read is passed on as it is.
 func filterParts(raw []byte, keep map[int]bool) []byte {
-	var parts fmp4.Parts
-	if err := parts.Unmarshal(raw); err != nil {
+	parts, err := decodeParts(raw)
+	if err != nil {
 		return raw
 	}
 	var buf seekablebuffer.Buffer
@@ -119,35 +120,59 @@ func filterParts(raw []byte, keep map[int]bool) []byte {
 	return buf.Bytes()
 }
 
-// readBox reads one whole top-level box, header included.
-func readBox(r io.Reader) (box []byte, typ string, err error) {
-	hdr := make([]byte, 8)
-	if _, err := io.ReadFull(r, hdr); err != nil {
+// maxAhead is how much of a box readBox makes room for before it is there.
+const maxAhead = 1 << 20
+
+// readBox reads one whole top-level box of at most limit bytes, header
+// included. What it holds grows with the bytes that arrive, whatever size
+// the header claims (#272). A box over limit is an error that endOfInput
+// does not take for the end of the input.
+func readBox(r io.Reader, limit int) (box []byte, typ string, err error) {
+	hdr, size, err := readBoxHeader(r)
+	if err != nil {
 		return nil, "", err
 	}
-	size := uint64(binary.BigEndian.Uint32(hdr[:4]))
-	typ = string(hdr[4:8])
-	switch size {
-	case 0: // to the end of the stream
-		rest, err := io.ReadAll(r)
-		return append(hdr, rest...), typ, err
-	case 1: // 64-bit size follows
-		ext := make([]byte, 8)
-		if _, err := io.ReadFull(r, ext); err != nil {
-			return nil, "", unexpected(err)
+	toEnd := size == 0
+	if toEnd {
+		size = uint64(limit) + 1 //nolint:gosec // limit is one of ours; one byte more than it tells that the box is over it
+	} else if size > uint64(limit) { //nolint:gosec // as above
+		return nil, "", fmt.Errorf("archive: %q box of %d bytes", hdr[4:8], size)
+	}
+	var buf bytes.Buffer
+	buf.Grow(int(min(size, maxAhead)) + bytes.MinRead)
+	buf.Write(hdr)
+	_, err = io.CopyN(&buf, r, int64(size)-int64(len(hdr))) //nolint:gosec // at most limit+1
+	switch {
+	case toEnd && err == nil:
+		return nil, "", fmt.Errorf("archive: %q box of more than %d bytes", hdr[4:8], limit)
+	case toEnd && errors.Is(err, io.EOF):
+		err = nil
+	}
+	return buf.Bytes(), string(hdr[4:8]), unexpected(err)
+}
+
+// readBoxHeader reads a box header; size is 0 for a box to the end of the
+// stream, else at least the header's own length.
+func readBoxHeader(r io.Reader) (hdr []byte, size uint64, err error) {
+	hdr = make([]byte, 8)
+	if _, err := io.ReadFull(r, hdr); err != nil {
+		return nil, 0, err
+	}
+	size = uint64(binary.BigEndian.Uint32(hdr))
+	if size == 0 {
+		return hdr, 0, nil
+	}
+	if size == 1 { // a 64-bit size follows
+		hdr = append(hdr, make([]byte, 8)...)
+		if _, err := io.ReadFull(r, hdr[8:]); err != nil {
+			return nil, 0, unexpected(err)
 		}
-		hdr = append(hdr, ext...)
-		size = binary.BigEndian.Uint64(ext)
+		size = binary.BigEndian.Uint64(hdr[8:])
 	}
-	if size < uint64(len(hdr)) || size > 1<<31 {
-		return nil, "", errBadBox
+	if size < uint64(len(hdr)) {
+		return nil, 0, errBadBox
 	}
-	box = make([]byte, size)
-	copy(box, hdr)
-	if _, err := io.ReadFull(r, box[len(hdr):]); err != nil {
-		return nil, "", unexpected(err)
-	}
-	return box, typ, nil
+	return hdr, size, nil
 }
 
 func unexpected(err error) error {

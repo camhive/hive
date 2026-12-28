@@ -105,7 +105,7 @@ func New(d Deps) *Agent {
 	return &Agent{d: d, log: d.Logger, started: d.Now(), binHash: ExecutableHash(), notify: make(chan struct{}, 1), alarms: newAlarmLane()}
 }
 
-// SetEngine attaches the video engine once it runs (signal.* commands).
+// SetEngine attaches the video engine (signal.* commands); it need not run yet.
 func (a *Agent) SetEngine(e video.Engine) {
 	a.mu.Lock()
 	a.d.Engine = e

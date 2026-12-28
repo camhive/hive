@@ -19,7 +19,7 @@ const (
 
 // Entry is one thing the updater did.
 type Entry struct {
-	Kind string         `json:"kind"` // update.applied | update.rolled_back | update.available
+	Kind string         `json:"kind"` // update.applied | update.rolled_back | update.not_rolled_back | update.available
 	At   time.Time      `json:"at"`
 	Data map[string]any `json:"data,omitempty"`
 }
@@ -64,6 +64,20 @@ func Drain(dir string) ([]Entry, error) {
 		if err := os.Remove(pending); err != nil {
 			return out, err
 		}
+	}
+	return out, nil
+}
+
+// Peek returns the entries that the next Drain would, and leaves them: for a
+// Hive that has nowhere to put them yet.
+func Peek(dir string) ([]Entry, error) {
+	var out []Entry
+	for _, name := range []string{sending, file} {
+		got, err := read(filepath.Join(dir, name))
+		if err != nil {
+			return out, err
+		}
+		out = append(out, got...)
 	}
 	return out, nil
 }

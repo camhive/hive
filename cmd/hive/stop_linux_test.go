@@ -81,7 +81,7 @@ func (f *foreground) start() {
 	f.t.Helper()
 	f.log = &syncBuffer{}
 	f.cmd = exec.Command(os.Args[0], "run")
-	f.cmd.Env = append(os.Environ(), hiveEnv+"=1", "CAMHIVE_DATA_DIR="+f.paths.Data)
+	f.cmd.Env = append(os.Environ(), hiveEnv+"=1", "CAMHIVE_DATA_DIR="+f.paths.Data, "CAMHIVE_UPDATER_DIR="+filepath.Join(f.paths.Data, "updater"))
 	f.cmd.Stdout, f.cmd.Stderr = f.log, f.log
 	f.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	f.cmd.WaitDelay = time.Second // an engine left behind holds none of the hive's output
@@ -373,4 +373,40 @@ func TestAHiveWithoutItsPortsSaysThatItDoesNotRecord(t *testing.T) {
 	if st := h.parts.recording.Check(ctx); !st.Recording() {
 		t.Errorf("with its ports free: %+v", st)
 	}
+}
+
+// #283: hive-updater ends a hive that stands still with SIGQUIT. The hive leaves
+// what it was doing in its log directory, the next one keeps it and says where,
+// and its engine is gone.
+func TestAHiveEndedForStandingStillSaysWhatItWasDoing(t *testing.T) {
+	withStandIn(t, "")
+	paths, api := dataDir(t)
+	f := &foreground{t: t, paths: paths, api: api}
+	f.start()
+	f.until("the engine and the API", func() bool { return enginetest.PID(f.engineDir()) != 0 && f.answers() })
+	now, last := filepath.Join(paths.Logs, goroutinesNow), filepath.Join(paths.Logs, goroutinesLast)
+	if raw, err := os.ReadFile(now); err != nil || len(raw) != 0 {
+		t.Fatalf("while it runs: %q, %v", raw, err)
+	}
+	if st, err := os.Stat(now); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("readable by others: %v, %v", st.Mode(), err)
+	}
+	if err := f.cmd.Process.Signal(syscall.SIGQUIT); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.cmd.Wait()
+	raw, err := os.ReadFile(now)
+	if err != nil || !strings.Contains(string(raw), "ingest.(*Ingest).Run") || !strings.Contains(string(raw), "health.(*Monitor).Run") {
+		t.Fatalf("%v, wrote %d bytes: %.300s", err, len(raw), raw)
+	}
+	f.start()
+	f.until("the next hive", f.answers)
+	if kept, err := os.ReadFile(last); err != nil || !bytes.Equal(kept, raw) {
+		t.Fatalf("kept %d bytes of %d: %v", len(kept), len(raw), err)
+	}
+	if !f.said("goroutines.last.txt")() {
+		t.Fatalf("the log does not name the file:\n%s", f.log)
+	}
+	_ = f.cmd.Process.Signal(syscall.SIGTERM)
+	f.stopped()
 }

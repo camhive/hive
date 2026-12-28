@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/camhive/hive/internal/hiveagent"
@@ -35,6 +36,10 @@ func reportUpdates(ctx context.Context, dir string, st *store.Store, agent *hive
 			if err := st.Actions().Append(ctx, store.Action{Actor: "updater", Action: e.Kind, Target: "hive", Details: raw}); err != nil {
 				log.Error("action log", "err", err)
 			}
+			if strings.HasPrefix(e.Kind, "watchdog.") {
+				continue // the cloud sees that the link was away, no more (ADR-0018, amendment 2026-12-27)
+			}
+			delete(e.Data, "cameras") // why a camera is off stays on the hive (ADR-0015, decision 5)
 			agent.Emit(e.Kind, map[string]any{"at": e.At, "data": e.Data})
 		}
 		select {
@@ -77,7 +82,7 @@ func requestUpdate(dir string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "cannot ask for an update:", err, "(run as root / Administrator)")
 		return 1
 	}
-	fmt.Fprintln(stdout, "update requested: hive-updater checks within a minute; see `hive status` and the activity log")
+	fmt.Fprintln(stdout, "update requested: hive-updater checks within a minute, and waits until the hive has run for 5 minutes; see `hive status` and the activity log")
 	return 0
 }
 

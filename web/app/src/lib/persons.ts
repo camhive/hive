@@ -44,12 +44,45 @@ export async function fetchPicture(hive: Hive, token: string, camera: string, ev
 export type Picture = { state: "shown"; url: string } | { state: "loading" | "locked" | "none" | "failed" };
 
 /**
- * One picture while `wanted`; as soon as it is not (off screen, archive
- * locked, page left) the request is cancelled and the blob released, so
- * nothing of it stays. `version` changes when the hive may have a better
- * picture; a new `token` tries again what failed.
+ * The pictures a camera page shows now, by version. One person can be shown in
+ * three places (the strip, the list, the timeline): it is fetched once and
+ * goes when the last of them lets go.
  */
-export function usePicture(load: (signal: AbortSignal) => Promise<PictureAnswer>, wanted: boolean, version: string, token: string): Picture {
+export type PictureShelf = Map<string, { holders: number; request: AbortController; url?: string; picture: Promise<Picture> }>;
+
+/** Holds the picture `version`, fetched by `load` if nobody holds it yet, until `release`, to be called once. */
+function holdPicture(shelf: PictureShelf, version: string, load: (signal: AbortSignal) => Promise<PictureAnswer>): { picture: Promise<Picture>; release: () => void } {
+  const request = new AbortController();
+  const held = shelf.get(version) ?? {
+    holders: 0,
+    request,
+    picture: load(request.signal).then((a): Picture => {
+      if (a.state === "ok" && !request.signal.aborted) return { state: "shown", url: (held.url = URL.createObjectURL(a.picture)) };
+      if (a.state === "ok") return { state: "loading" };
+      if (a.state === "failed" && shelf.get(version) === held) shelf.delete(version); // whoever asks next tries again
+      return a;
+    }),
+  };
+  shelf.set(version, held);
+  held.holders++;
+  return {
+    picture: held.picture,
+    release: () => {
+      if (--held.holders > 0) return;
+      held.request.abort();
+      if (held.url) URL.revokeObjectURL(held.url);
+      if (shelf.get(version) === held) shelf.delete(version);
+    },
+  };
+}
+
+/**
+ * One picture while `wanted`; as soon as it is not (off screen, archive
+ * locked, page left) it is let go, so nothing of it stays. `version` changes
+ * when the hive may have a better picture; a new `token` tries again what
+ * failed.
+ */
+export function usePicture(shelf: PictureShelf, version: string, load: (signal: AbortSignal) => Promise<PictureAnswer>, wanted: boolean, token: string): Picture {
   const [picture, setPicture] = useState<Picture>({ state: "loading" });
   const latest = useRef(load);
   latest.current = load;
@@ -57,19 +90,15 @@ export function usePicture(load: (signal: AbortSignal) => Promise<PictureAnswer>
   useEffect(() => { if (picture.state === "failed") setAttempt((n) => n + 1); }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!wanted) return;
-    const ctl = new AbortController();
-    let url: string | undefined;
-    void latest.current(ctl.signal).then((a) => {
-      if (ctl.signal.aborted) return;
-      if (a.state === "ok") setPicture({ state: "shown", url: (url = URL.createObjectURL(a.picture)) });
-      else setPicture(a);
-    });
+    let gone = false;
+    const held = holdPicture(shelf, version, (signal) => latest.current(signal));
+    void held.picture.then((p) => { if (!gone) setPicture(p); });
     return () => {
-      ctl.abort();
-      if (url) URL.revokeObjectURL(url);
+      gone = true;
+      held.release();
       setPicture({ state: "loading" });
     };
-  }, [wanted, version, attempt]);
+  }, [shelf, wanted, version, attempt]);
   return wanted ? picture : { state: "loading" };
 }
 

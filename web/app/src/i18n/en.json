@@ -22,6 +22,9 @@
     "code": "Confirmation code",
     "confirm": "Confirm e-mail",
     "confirmed": "E-mail confirmed. Sign in now.",
+    "resendCode": "Send the code again",
+    "resendDone": "If {{email}} is waiting to be confirmed, a new code is on its way. Older codes stop working then.",
+    "resendPause": "You can ask for another code in a minute.",
     "login": "Sign in",
     "totp": "Authenticator code",
     "totpHint": "Or a recovery code.",
@@ -121,6 +124,8 @@
     "grant_end_past": "The end must lie in the future.",
     "grant_end_far": "The end may lie at most 10 years ahead. Make the share permanent instead.",
     "moving": "The hive is moving to a new disk; changes wait until the move ends.",
+    "no_footage": "Nothing was recorded at this time.",
+    "recording_damaged": "The recording is damaged at this point and cannot be played. Pick a later moment: the other recordings are not affected.",
     "mute_too_long": "A mute ends in the future, at most 14 days from now."
   },
   "account": {
@@ -285,6 +290,7 @@
     "timeline": "Timeline",
     "noFootageHere": "Nothing recorded at this time; pick a highlighted part of the bar.",
     "playbackFailed": "Playback failed.",
+    "keyframesFarApart": "The browser cannot hold all the pictures it needs for this moment: the camera sends keyframes too rarely. Set a shorter I-frame interval in the camera; new recordings then play at any moment.",
     "export": "Export",
     "exportFromHere": "Export from here",
     "exportForm": "Export clip",
@@ -325,9 +331,19 @@
         "camera": "seen by the camera",
         "frames": "seen in the picture"
       },
+      "sourceOfAll": {
+        "camera": "All motion this day was seen by the camera.",
+        "frames": "All motion this day was seen in the picture."
+      },
+      "motions_one": "{{count}} motion",
+      "motions_other": "{{count}} motions",
+      "total": "{{time}} in total",
       "show": "Show",
       "all": "All",
       "persons": "Persons ({{count}})",
+      "personAt": "Person detected at {{time}}",
+      "personSign": "Person detected at {{time}}, on the timeline",
+      "personsOnTimeline": "Persons on the timeline",
       "noPerson": "No person detected",
       "motionFrom": "Motion from {{time}}",
       "picture": "Picture of the person detected at {{time}}",
@@ -558,8 +574,8 @@
     "deleteNow": "Delete permanently",
     "deleted_one": "Deleted {{count}} file ({{size}}).",
     "deleted_other": "Deleted {{count}} files ({{size}}).",
-    "pendingNote_one": "{{count}} file still being recorded will be deleted within minutes, once it is closed.",
-    "pendingNote_other": "{{count}} files still being recorded will be deleted within minutes, once they are closed.",
+    "pendingNote_one": "{{count}} file is still being recorded or could not be removed yet; the hive deletes it as soon as it can.",
+    "pendingNote_other": "{{count}} files are still being recorded or could not be removed yet; the hive deletes them as soon as it can.",
     "exportsDeleted_one": "{{count}} export deleted.",
     "exportsDeleted_other": "{{count}} exports deleted.",
     "thisDay": "Delete this day…"
@@ -629,9 +645,29 @@
     "available": "Version {{version}} is available.",
     "noneWaiting": "No update is waiting.",
     "updateNow": "Update now",
-    "requested": "Requested: the hive installs it within a minute and restarts. The result appears in the activity log.",
+    "requested": "Requested: the hive installs it within a minute and restarts; after a start it first runs for 5 minutes. The result appears in the activity log.",
+    "putOff": {
+      "starting": "Version {{version}} waits: the hive has just started, and its updater first has to see which cameras record. It goes on by itself by {{time}}.",
+      "no_answer": "Version {{version}} was put off: the hive does not answer its updater, which could then not notice a broken update. The next try is by {{time}}. The first try after two hours without an answer installs the update anyway.",
+      "disk": "Version {{version}} was put off: the hive's data disk was missing. The update is tried again when the disk is back, and installed without comparing cameras if it stays away for a day.",
+      "held": "Version {{version}} waits: it kept standing still on this computer. The hive first checks whether the version running now does so too; if that one runs well for an hour, version {{version}} is not installed again."
+    },
     "lastApplied": "Updated from {{from}} to {{to}} on {{date}}.",
     "lastRolledBack": "Version {{to}} did not run well; the hive went back to {{from}} on {{date}}.",
+    "missing": "These cameras recorded before, but not with version {{version}}:",
+    "missingNoReason": "The new version gave no reason.",
+    "missingSameRule": "Version {{from}} has the same rule: either version {{to}} applies it wrongly, or the camera changed during the update.",
+    "lastStays": {
+      "crashing": "Version {{to}} keeps standing still, and the hive restarts it each time. It did not go back to version {{from}} on {{date}}, because that one kept stopping. A newer version will replace it.",
+      "no_answer": "Version {{to}} keeps standing still, and the hive restarts it each time. It did not go back to version {{from}} on {{date}}, because that one did not answer its updater. A newer version will replace it.",
+      "not_written": "Version {{to}} did not run well, but the hive could not go back to version {{from}} on {{date}}: its updater cannot write to the disk. It tries again by itself. Please check the disk of the computer.",
+      "no_version": "Version {{to}} does not run well, and version {{from}} is no longer stored to go back to ({{date}}). A newer version will replace it."
+    },
+    "notCompared": {
+      "crashing": "Version {{from}} was not running properly: it kept stopping. So the cameras were not compared. Please check that they record.",
+      "no_answer": "Version {{from}} was not running properly: it did not answer its updater. So the cameras were not compared. Please check that they record.",
+      "waits_for_disk": "Version {{from}} was not running properly: it waited for its data disk for a day. So the cameras were not compared. Please check that they record."
+    },
     "needRestart": "This hive's updater is older than these settings: changes apply after the hive's service restarts (sudo hive restart). The next update brings a newer updater only with a package install.",
     "unsupported": {
       "dev_build": "This is a development build: it never updates itself.",
@@ -859,6 +895,8 @@
       "camera.address_changed": "Camera found at a new address",
       "camera.identity_changed": "Another device answers at the camera's address",
       "archive.delete": "Recordings deleted",
+      "archive.delete_pending": "Rest of a deletion removed",
+      "archive.delete_gave_up": "Rest of a deletion could not be removed",
       "export.done": "Export finished",
       "export.failed": "Export failed",
       "export.running": "Export started",
@@ -866,7 +904,9 @@
       "update.requested": "Update requested",
       "update.applied": "Update installed",
       "update.rolled_back": "Update rolled back",
+      "update.not_rolled_back": "Update could not be rolled back",
       "update.needs_package": "Update needs a package install",
+      "update.put_off": "Update put off",
       "update.integrity_failed": "Update refused: its files changed after installing",
       "update.settings_changed": "Update settings changed",
       "local_login.enable": "Local sign-in set up",
@@ -879,7 +919,11 @@
       "motion.calm_ended": "Motion detection back to its sensitivity",
       "recording.stopped": "Recording stopped",
       "recording.resumed": "Recording again",
-      "engine.leftover_ended": "Ended a video engine that an earlier run of the hive had left behind"
+      "engine.leftover_ended": "Ended a video engine that an earlier run of the hive had left behind",
+      "engine.hung_restarted": "The video engine did not answer and was started again",
+      "engine.refused_restarted": "The video engine took no camera and was started again",
+      "watchdog.restarted": "The hive stood still and was restarted",
+      "watchdog.gave_up": "The hive keeps standing still; not restarted again for now"
     }
   },
   "install": {
@@ -1127,6 +1171,9 @@
     "stopped": "Recording stopped at {{time}}: {{reason}}.",
     "hint": "Nothing is recorded until this is fixed. Check that the hive's disk is connected and mounted; the recordings made so far stay on it.",
     "engine": "Nothing is recorded until this is fixed. `hive status` on the hive's computer says why the video engine does not run. Often another program holds a port that the engine needs: end that program. The hive keeps trying and records again by itself as soon as the engine runs.",
+    "engineDown": "Nothing is recorded until this is fixed. `hive status` on the hive's computer says why. If another program holds a port that the engine needs, end that program. If the engine does not answer or takes no camera, restart the hive's computer. The hive goes on trying, and records again by itself as soon as it can.",
+    "engineHangs": "Nothing is recorded until this is fixed. The video engine does not answer, and starting it again three times within an hour did not help. Your cameras are not the cause. Restart the hive's computer; if it happens again, look at the hive's disk. The hive goes on trying, and records again by itself as soon as the engine answers.",
+    "engineRefuses": "Nothing is recorded until this is fixed. The video engine answers, but takes no camera's video, and starting it again three times within an hour did not help. Your cameras are not the cause. Restart the hive's computer; if it happens again, look at the hive's disk. The hive goes on trying, and records again by itself as soon as the engine takes a camera.",
     "restart": "The disk is back, but the hive still holds the old one. Restart the hive (hive restart on its computer, as root or administrator) to record again.",
     "lastWord": "This is as the hive last told Camhive; the app cannot reach the hive right now.",
     "reason": {
@@ -1135,7 +1182,7 @@
       "archive_changed": "the folder the hive records into is on another disk than when the hive started",
       "archive_unwritable": "the hive cannot write into the folder it records into",
       "database": "its database reports disk errors",
-      "engine_down": "its video engine does not run",
+      "engine_down": "its video engine does not run, does not answer or takes no camera",
       "engine_stalled": "cameras are online but no new recording started",
       "unknown": "the hive did not say why"
     }

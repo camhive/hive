@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -42,10 +41,7 @@ func TestRetentionRemovesTheDayItEmptied(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	idx := archive.NewIndex(st)
-	if _, err := idx.Reconcile(ctx, root); err != nil {
-		t.Fatal(err)
-	}
+	idx := watched(t, st, root)
 	sw := retention.New(idx, st.Segments(), retention.Policy{DefaultDays: 7}, retention.Options{ArchiveDir: root, Now: func() time.Time { return now }})
 	rep, err := sw.Sweep(ctx)
 	if err != nil || rep.ByAge != 2 {
@@ -84,10 +80,7 @@ func TestADeletionFollowsASegmentFiledOrSealedMeanwhile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	idx := archive.NewIndex(st)
-	if _, err := idx.Reconcile(ctx, root); err != nil {
-		t.Fatal(err)
-	}
+	idx := watched(t, st, root)
 	// After the rows were read: filed, filed sealed, sealed in place.
 	moves := map[string]string{
 		name(0): filepath.Join(day, name(0)),
@@ -128,18 +121,11 @@ func (f failingCopy) Remove(path string) error {
 	return os.Remove(path)
 }
 func (failingCopy) Free(string) (int64, error) { return 1 << 40, nil }
-func (failingCopy) Modified(path string) (time.Time, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return st.ModTime(), nil
-}
 
 // A deletion whose segment went but one of its second copies could not
 // be removed says both: the deletion is logged and the row goes, and the
-// copy that stayed is the error.
-func TestADeletionThatLeavesACopyIsLoggedAndReported(t *testing.T) {
+// copy that stayed is pending until a sweep has removed it.
+func TestADeletionThatLeavesACopyIsLoggedAndGoesOn(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hive.db"), make([]byte, 32))
 	if err != nil {
@@ -160,15 +146,12 @@ func TestADeletionThatLeavesACopyIsLoggedAndReported(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	idx := archive.NewIndex(st)
-	if _, err := idx.Reconcile(ctx, root); err != nil {
-		t.Fatal(err)
-	}
+	idx := watched(t, st, root)
 	now := start.Add(2 * time.Hour)
 	sw := retention.New(idx, st.Segments(), retention.Policy{}, retention.Options{ArchiveDir: root, FS: failingCopy{stray}, Now: func() time.Time { return now }})
-	_, err = sw.Delete(ctx, retention.Scope{To: start.Add(time.Minute)}, false)
-	if err == nil || !strings.Contains(err.Error(), stray) {
-		t.Fatalf("Delete = %v; want the copy that stayed reported", err)
+	plan, err := sw.Delete(ctx, retention.Scope{To: start.Add(time.Minute)}, false)
+	if err != nil || len(plan.Cameras) != 1 || plan.Cameras[0].Pending != 1 {
+		t.Fatalf("Delete = %+v, %v; want the copy that stayed pending", plan, err)
 	}
 	if _, err := os.Stat(indexed); !os.IsNotExist(err) {
 		t.Fatalf("the segment is still there: %v", err)
@@ -178,5 +161,24 @@ func TestADeletionThatLeavesACopyIsLoggedAndReported(t *testing.T) {
 	}
 	if rows, _ := st.Segments().All(ctx); len(rows) != 1 {
 		t.Fatalf("rows = %d; want only the newest", len(rows))
+	}
+	sweep := func(idx *archive.Index) int {
+		if _, err := retention.New(idx, st.Segments(), retention.Policy{}, retention.Options{ArchiveDir: root, Now: func() time.Time { return now }}).Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		p, err := st.Segments().Pending(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(p)
+	}
+	if n := sweep(idx); n != 1 { // the hive has not looked at the copy for long enough
+		t.Fatalf("%d deletions wait for the copy; want one", n)
+	}
+	if n := sweep(watched(t, st, root)); n != 0 {
+		t.Fatalf("%d deletions wait", n)
+	}
+	if _, err := os.Stat(stray); !os.IsNotExist(err) {
+		t.Fatalf("the copy is still there: %v", err)
 	}
 }

@@ -1,147 +1,169 @@
 # Generated from the Camhive development repository; edit it there.
+# GoReleaser v2. `tools/goreleaser.sh release --snapshot --clean` builds everything locally.
+#
+# Reproducible (#166): the same commit gives the same bytes on another machine,
+# for tools/verify-release.sh to compare. So nothing here may come from the
+# clock, the checkout, the user or the host, and tools/goreleaser.sh pins
+# GoReleaser itself.
 version: 2
+
 project_name: camhive
+
 env:
-- CGO_ENABLED=0
-- GOFLAGS=-trimpath
+  - CGO_ENABLED=0
+  # Not what the build machine or its `go env -w` says: a -tags there could
+  # make a hive that runs the detector without its confinement
+  # (camhive_detect_unconfined).
+  - GOENV=off
+  - GOFLAGS=-trimpath
+  # The one place that says which Go compiles a release. tools/release-go.sh,
+  # which tools/goreleaser.sh runs in, fetches go.dev's own build of it, checks
+  # that by the checksum it has and puts it first on PATH. A Go of the same
+  # version from a distribution gives other binaries.
+  - GOTOOLCHAIN=go1.27.5
+  - GOEXPERIMENT=
+  - GOFIPS140=off
+  - GOWORK=off
+
 before:
   hooks:
-  - tools/detect-release.sh {{ if .IsSnapshot }}--snapshot {{ end }}{{ .Version }}
-  - tools/fetch-mediamtx-release.sh build/mediamtx
-  - rm -rf build/bundle
+    # The detector sidecar for the Linux bundles into build/extra, or none:
+    # CAMHIVE_DETECTOR says which, and a release without that choice ends here
+    # (ADR-0025, #225).
+    - tools/detect-release.sh {{ if .IsSnapshot }}--snapshot {{ end }}{{ .Version }}
+    # The pinned MediaMTX for every hive target, checksum verified, into
+    # build/mediamtx/<os>_<arch>/ with its licence (#62).
+    - tools/fetch-mediamtx-release.sh build/mediamtx
+    - rm -rf build/bundle # of an earlier release; tools/bundlemanifest fills it
+
 builds:
-- id: hive
-  main: ./cmd/hive
-  binary: hive
-  goos:
-  - linux
-  - windows
-  goarch:
-  - amd64
-  - arm64
-  ignore:
-  - goos: windows
-    goarch: arm64
-  flags: &id001
-  - -trimpath
-  ldflags: &id002
-  - -s -w
-  - -X github.com/camhive/hive/internal/version.version={{.Version}}
-  - -X github.com/camhive/hive/internal/version.commit={{.ShortCommit}}
-  - -X github.com/camhive/hive/internal/version.date={{.CommitDate}}
-  mod_timestamp: '{{ .CommitTimestamp }}'
-  hooks: &id003
-    post: go run ./tools/bundlemanifest -platform {{ .Os }}_{{ .Arch }} "{{ .Path }}"
-- id: hive-updater
-  main: ./cmd/hive-updater
-  binary: hive-updater
-  goos:
-  - linux
-  - windows
-  goarch:
-  - amd64
-  - arm64
-  ignore:
-  - goos: windows
-    goarch: arm64
-  flags: *id001
-  ldflags: *id002
-  mod_timestamp: '{{ .CommitTimestamp }}'
-  hooks: *id003
-- id: camsim
-  main: ./cmd/camsim
-  binary: camsim
-  goos:
-  - linux
-  - windows
-  goarch:
-  - amd64
-  - arm64
-  flags: *id001
-  ldflags: *id002
-  mod_timestamp: '{{ .CommitTimestamp }}'
+  - id: hive
+    main: ./cmd/hive
+    binary: hive
+    goos: [linux, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows # MediaMTX publishes no windows/arm64 build; a hive without its engine records nothing
+        goarch: arm64
+    # No local paths, and nothing Go reads from the clone's git: the version it
+    # puts in depends on which other tags the clone has.
+    flags: &flags [-trimpath, -buildvcs=false]
+    ldflags: &ldflags
+      - -s -w
+      - -X github.com/camhive/hive/internal/version.version={{.Version}}
+      - -X github.com/camhive/hive/internal/version.commit={{ printf "%.12s" .FullCommit }} # git abbreviates by the size of the clone
+      - -X github.com/camhive/hive/internal/version.date={{.CommitDate}}
+    mod_timestamp: "{{ .CommitTimestamp }}" # reproducible
+    # The later of the hive's and the updater's hook puts the rest of the
+    # bundle and its manifest into build/bundle/<os>_<arch>/files (#204).
+    hooks: &bundle
+      post: go run ./tools/bundlemanifest -platform {{ .Os }}_{{ .Arch }} "{{ .Path }}"
+  # The service process that runs the hive and installs signed updates
+  # (ADR-0018); shipped in the same archive and package as the hive.
+  - id: hive-updater
+    main: ./cmd/hive-updater
+    binary: hive-updater
+    goos: [linux, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+    flags: *flags
+    ldflags: *ldflags
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    hooks: *bundle
+  - id: camsim
+    main: ./cmd/camsim
+    binary: camsim
+    goos: [linux, windows]
+    goarch: [amd64, arm64]
+    flags: *flags
+    ldflags: *ldflags
+    mod_timestamp: "{{ .CommitTimestamp }}"
 archives:
-- id: hive
-  ids:
-  - hive
-  - hive-updater
-  name_template: hive_{{ .Version }}_{{ .Os }}_{{ .Arch }}
-  formats:
-  - tar.gz
-  format_overrides:
-  - goos: windows
-    formats:
-    - zip
-  builds_info:
-    owner: root
-    group: root
-  files:
-  - src: build/bundle/{{ .Os }}_{{ .Arch }}/files/*
-    strip_parent: true
-    info:
-      owner: root
-      group: root
-- id: camsim
-  ids:
-  - camsim
-  name_template: camsim_{{ .Version }}_{{ .Os }}_{{ .Arch }}
-  formats:
-  - tar.gz
-  format_overrides:
-  - goos: windows
-    formats:
-    - zip
+  - id: hive
+    ids: [hive, hive-updater]
+    name_template: "hive_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    # Root's, not the build user's: root unpacks it (docs/user/install-hive.md).
+    builds_info: &binaries { owner: root, group: root, mtime: "{{ .CommitDate }}" }
+    files:
+      # The engine next to the hive, which looks for it there (#62), the
+      # licences, build/extra and bundle.json, which lists them all with
+      # the hive and the updater (ADR-0025; tools/bundlemanifest).
+      - src: "build/bundle/{{ .Os }}_{{ .Arch }}/files/*"
+        strip_parent: true
+        info: { owner: root, group: root, mtime: "{{ .CommitDate }}" } # their modes are bundlemanifest's
+  - id: camsim
+    ids: [camsim]
+    name_template: "camsim_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    builds_info: *binaries
+    files: &texts # without a list GoReleaser takes the same two, with the checkout's owner, mode and time
+      - src: LICENSE
+        info: &text { owner: root, group: root, mode: 0644, mtime: "{{ .CommitDate }}" }
+      - src: README.md
+        info: *text
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
 nfpms:
-- id: hive
-  ids:
-  - hive
-  - hive-updater
-  package_name: camhive-hive
-  vendor: Camhive
-  homepage: https://camhive.app
-  maintainer: Camhive <hello@camhive.app>
-  description: Camhive video surveillance agent. Records your cameras and keeps footage at home.
-  license: AGPL-3.0-only
-  file_name_template: '{{ .PackageName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
-  formats:
-  - deb
-  - rpm
-  bindir: /usr/lib/camhive
-  contents:
-  - src: build/bundle/{{ .Os }}_{{ .Arch }}/files/*
-    dst: /usr/lib/camhive/
-  - src: deploy/packaging/delegate.conf
-    dst: /usr/lib/systemd/system/camhive-hive.service.d/delegate.conf
-  - src: build/bundle/{{ .Os }}_{{ .Arch }}/files/LICENSE*
-    dst: /usr/share/doc/camhive-hive/
-  - src: THIRD_PARTY_NOTICES.md
-    dst: /usr/share/doc/camhive-hive/THIRD_PARTY_NOTICES.md
-  - src: /usr/lib/camhive/hive
-    dst: /usr/bin/hive
-    type: symlink
-  scripts:
-    postinstall: deploy/packaging/postinstall.sh
-    preremove: deploy/packaging/preremove.sh
+  - id: hive
+    ids: [hive, hive-updater]
+    package_name: camhive-hive
+    vendor: Camhive
+    homepage: https://camhive.app
+    maintainer: Camhive <hello@camhive.app>
+    description: Camhive video surveillance agent. Records your cameras and keeps footage at home.
+    license: AGPL-3.0-only # the hive is public under AGPL (ADR-0014)
+    # The claim wizard names camhive-hive_*_linux_amd64.deb.
+    file_name_template: "{{ .PackageName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [deb, rpm]
+    mtime: "{{ .CommitDate }}" # of the package and of every file in it
+    rpm:
+      buildhost: camhive.app # else the name of the machine
+    # hive and its engine live together; /usr/bin/hive links there (#62).
+    bindir: /usr/lib/camhive
+    contents:
+      # The same files as in the archive: hive-updater seeds its store
+      # from here by bundle.json.
+      - src: "build/bundle/{{ .Os }}_{{ .Arch }}/files/*"
+        dst: /usr/lib/camhive/
+      # A drop-in, because `hive install` wrote the unit itself, once: an
+      # upgraded package reaches services installed long ago with it.
+      - src: deploy/packaging/delegate.conf
+        dst: /usr/lib/systemd/system/camhive-hive.service.d/delegate.conf
+        file_info: &plain { mode: 0644 } # not what the checkout's umask left
+      # Our licence, the engine's and those of what the detector is made of.
+      - src: "build/bundle/{{ .Os }}_{{ .Arch }}/files/LICENSE*"
+        dst: /usr/share/doc/camhive-hive/
+      - src: THIRD_PARTY_NOTICES.md
+        dst: /usr/share/doc/camhive-hive/THIRD_PARTY_NOTICES.md
+        file_info: *plain
+      - src: /usr/lib/camhive/hive
+        dst: /usr/bin/hive
+        type: symlink
+    scripts:
+      postinstall: deploy/packaging/postinstall.sh
+      preremove: deploy/packaging/preremove.sh
+
 checksum:
   name_template: checksums.txt
   algorithm: sha256
-  extra_files: &id004
-  - glob: build/source/*
+  extra_files:
+    - glob: build/source/* # FFmpeg's source, which its LGPL asks for beside the binary; none without the sidecar
+
 snapshot:
-  version_template: '{{ incpatch .Version }}-dev+{{ .ShortCommit }}'
+  version_template: "{{ incpatch .Version }}-dev+{{ .ShortCommit }}"
+
 changelog:
   use: git
   sort: asc
   filters:
-    exclude:
-    - ^chore
-    - ^ci
-    - ^test
-    - ^docs
+    exclude: ["^chore", "^ci", "^test", "^docs"]
+
 release:
-  extra_files: *id004
-  draft: true
-  replace_existing_draft: true
-  github:
-    owner: camhive
-    name: hive
+  disable: true # tools/release-hive.sh uploads what it built twice and compared; GoReleaser would upload what it built last

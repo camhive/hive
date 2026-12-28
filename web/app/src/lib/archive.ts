@@ -2,6 +2,7 @@
 // the timeline is one local day.
 import { useQuery } from "@tanstack/react-query";
 import { unwrapHive, type HiveClient, type hiveComponents } from "@camhive/api";
+import { waveHeights } from "./activityWave";
 
 export type Segment = hiveComponents["schemas"]["Segment"];
 export type ArchiveEvent = hiveComponents["schemas"]["Event"];
@@ -57,9 +58,10 @@ const SOUND_FLOOR_DB = -60;
 
 /**
  * The day's activity profiles (ADR-0015) as runs of points, one run per
- * segment so gaps stay gaps. Video is scaled to the day's busiest value
- * (a hint of movement, relative to this camera); sound from SOUND_FLOOR_DB
- * to 0 dBFS. Points sit in the middle of their step.
+ * segment so gaps stay gaps. Video is a hint of movement, relative to this
+ * camera on this day (waveHeights); sound from SOUND_FLOOR_DB to 0 dBFS,
+ * which is a scale of its own: a quiet room is near its bottom on every
+ * camera. Points sit in the middle of their step.
  */
 export function activityRuns(segments: Segment[], day: Date): { video: ActivityPoint[][]; sound: ActivityPoint[][] } {
   const d0 = day.getTime();
@@ -68,16 +70,18 @@ export function activityRuns(segments: Segment[], day: Date): { video: ActivityP
     const a = Date.parse(s.start ?? "");
     return s.activity && Number.isFinite(a) && a + (s.duration_ms ?? 0) > d0 && a < d1;
   });
-  const busiest = Math.max(1, ...shown.flatMap((s) => s.activity!.video_kbps));
-  const run = (s: Segment, values: number[], scale: (x: number) => number) => {
+  const run = (s: Segment, values: number[]): ActivityPoint[] => {
     const t = Date.parse(s.start!);
     const step = s.activity!.step_s * 1000;
-    return values.map((x, k) => ({ at: t + k * step + step / 2, v: scale(x) })).filter((p) => p.at >= d0 && p.at < d1);
+    return values.map((v, k) => ({ at: t + k * step + step / 2, v })).filter((p) => p.at >= d0 && p.at < d1);
   };
-  const clamp = (x: number) => Math.min(1, Math.max(0, x));
+  const video = shown.map((s) => run(s, s.activity!.video_kbps));
+  const sound = shown.filter((s) => s.activity!.sound_db).map((s) => run(s, s.activity!.sound_db!));
+  const heights = waveHeights(video.flat().map((p) => p.v));
+  let step = 0;
   return {
-    video: shown.map((s) => run(s, s.activity!.video_kbps, (x) => clamp(x / busiest))),
-    sound: shown.filter((s) => s.activity!.sound_db).map((s) => run(s, s.activity!.sound_db!, (db) => clamp((db - SOUND_FLOOR_DB) / -SOUND_FLOOR_DB))),
+    video: video.map((r) => r.map((p) => ({ at: p.at, v: heights[step++]! }))),
+    sound: sound.map((r) => r.map((p) => ({ at: p.at, v: Math.min(1, Math.max(0, (p.v - SOUND_FLOOR_DB) / -SOUND_FLOOR_DB)) }))),
   };
 }
 

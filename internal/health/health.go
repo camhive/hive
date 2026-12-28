@@ -94,7 +94,10 @@ type Options struct {
 	// event). It is asked once per camera, the first time this run sees it
 	// enabled, under the Monitor's lock; nil: never.
 	OfflineTold func(camera string) bool
-	Logger      *slog.Logger
+	// Step hears that the Monitor moves (#283): at every poll, and at every
+	// stream of it.
+	Step   func()
+	Logger *slog.Logger
 }
 
 // Monitor polls and remembers.
@@ -150,6 +153,9 @@ func New(store CameraLister, engine video.Engine, opts Options) *Monitor {
 	if opts.OnRetired == nil {
 		opts.OnRetired = func(Retired) {}
 	}
+	if opts.Step == nil {
+		opts.Step = func() {}
+	}
 	if opts.OfflineTold == nil {
 		opts.OfflineTold = func(string) bool { return false }
 	}
@@ -178,10 +184,12 @@ func (m *Monitor) Run(ctx context.Context) {
 // Poll reads every enabled camera's streams once and updates state.
 func (m *Monitor) Poll(ctx context.Context) error {
 	cams, err := m.store.List(ctx)
+	m.opts.Step()
 	if err != nil {
 		return err
 	}
 	now := m.opts.Now()
+	answers := m.ask(ctx, cams)
 	var events []Event
 	var retired []Retired
 	m.mu.Lock()
@@ -204,7 +212,7 @@ func (m *Monitor) Poll(ctx context.Context) error {
 			continue
 		}
 		for name := range c.Streams {
-			events = append(events, m.pollStream(ctx, cs, id, string(name), now)...)
+			events = append(events, m.update(cs, id, string(name), answers[streamKey{c.ID, name}], now)...)
 		}
 	}
 	retired = append(retired, m.forget(seen, now)...)
@@ -216,6 +224,34 @@ func (m *Monitor) Poll(ctx context.Context) error {
 		m.opts.OnRetired(r)
 	}
 	return nil
+}
+
+type streamKey struct {
+	camera camera.ID
+	stream camera.Stream
+}
+
+type answer struct {
+	status video.Status
+	err    error
+}
+
+// ask reads every enabled camera's streams from the engine, without the lock: an
+// engine that hangs takes seconds for each, and who reads the Monitor must not wait
+// for it (#290).
+func (m *Monitor) ask(ctx context.Context, cams []camera.Camera) map[streamKey]answer {
+	out := map[streamKey]answer{}
+	for _, c := range cams {
+		if !c.Enabled {
+			continue
+		}
+		for name := range c.Streams {
+			st, err := m.engine.Status(ctx, video.CameraID(c.ID), video.Stream(name))
+			out[streamKey{c.ID, name}] = answer{st, err}
+			m.opts.Step()
+		}
+	}
+	return out
 }
 
 // forget drops the cameras the store no longer lists and returns those
@@ -241,10 +277,11 @@ func (cs *camState) mainOnline() bool {
 	return ss != nil && ss.Online
 }
 
-// pollStream updates one stream and returns the events it caused.
-func (m *Monitor) pollStream(ctx context.Context, cs *camState, cam, stream string, now time.Time) []Event {
+// update takes one stream's answer in and returns the events it caused. The caller
+// holds the lock.
+func (m *Monitor) update(cs *camState, cam, stream string, a answer, now time.Time) []Event {
 	ss := cs.stream(stream, now)
-	st, err := m.engine.Status(ctx, video.CameraID(cam), video.Stream(stream))
+	st, err := a.status, a.err
 	ok := err == nil && st.Ready
 	m.opts.OnSample(Sample{Camera: cam, Stream: stream, At: now, Ready: ok, Status: st, Err: err})
 	if err != nil {

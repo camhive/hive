@@ -10,11 +10,14 @@ export type ActionGroup = KindGroup | "cloud" | "other";
 const RULES: [string, ActionGroup][] = [
   ["archive.encryption.", "encryption"],
   ["archive.delete", "recordings"],
+  ["archive.delete_pending", "recordings"], // what a deletion had to wait for (#281)
+  ["archive.delete_gave_up", "recordings"],
   ["export.", "recordings"],
   ["camera.", "cameras"],
   ["motion.", "cameras"], // auto-calm (#157)
   ["engine.", "recordings"], // a leftover video engine ended (#233)
   ["recording.", "recordings"], // the hive stopped and resumed recording (#172)
+  ["watchdog.", "recordings"], // a hive that hung was started again (#283)
   ["update.", "updates"],
   ["local_login.", "access"],
   ["session.revoke", "access"],

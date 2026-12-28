@@ -87,19 +87,28 @@ func TestALoginForTheStreamsNeedsAUsername(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	c.RTSPBoth = true
+	if err := c.Validate(); err == nil {
+		t.Fatal("accepted Basic alone together with both")
+	}
+	c = camsim.Config{Cameras: c.Cameras, Username: "admin", RTSPBoth: true}
+	if err := c.Validate(); err == nil {
+		t.Fatal("accepted both without a login for the streams")
+	}
 }
 
-// The streams ask for the login with Digest, or with Basic alone (#248).
-func TestSimulatorOffersDigestOrBasicAlone(t *testing.T) {
+// The streams ask for the login with Digest, with Basic alone (#248), or with
+// both, as many cameras do (#252).
+func TestSimulatorOffersDigestBasicOrBoth(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	for _, basic := range []bool{false, true} {
+	for want, c := range map[string]struct{ basic, both bool }{"Digest": {}, "Basic": {basic: true}, "Digest Basic": {both: true}} {
 		ports := testports.Get(t, 3)
 		sim, err := camsim.New(camsim.Config{
 			Host: "127.0.0.1", RTSPPort: ports[0], APIPort: ports[1], ONVIFPort: ports[2],
 			Cameras:  []camsim.Camera{{Name: "front", Codec: camsim.H264, FPS: 10, Main: camsim.Resolution{Width: 320, Height: 180}}},
-			Username: "admin", Password: "secret", RTSPLogin: true, RTSPBasic: basic, WorkDir: t.TempDir(),
+			Username: "admin", Password: "secret", RTSPLogin: true, RTSPBasic: c.basic, RTSPBoth: c.both, WorkDir: t.TempDir(),
 		})
 		if errors.Is(err, camsim.ErrMissingTool) {
 			t.Skipf("skipping: %v", err)
@@ -113,16 +122,16 @@ func TestSimulatorOffersDigestOrBasicAlone(t *testing.T) {
 		if err := sim.Start(ctx); err != nil {
 			t.Fatal(err)
 		}
-		want := "Digest "
-		if basic {
-			want = "Basic "
-		}
 		offers := header(t, fmt.Sprintf("rtsp://127.0.0.1:%d/front/main", ports[0]), "WWW-Authenticate")
-		if len(offers) != 1 || !strings.HasPrefix(offers[0], want) {
-			t.Fatalf("basic %v: offers %q, want %q alone", basic, offers, want)
+		schemes := make([]string, 0, len(offers))
+		for _, o := range offers {
+			schemes = append(schemes, strings.Fields(o)[0])
+		}
+		if got := strings.Join(schemes, " "); got != want {
+			t.Fatalf("offers %q, want %q", got, want)
 		}
 		if got := describe(t, fmt.Sprintf("rtsp://admin:secret@127.0.0.1:%d/front/main", ports[0])); got != base.StatusOK {
-			t.Fatalf("basic %v: DESCRIBE with the login: %d", basic, got)
+			t.Fatalf("%s: DESCRIBE with the login: %d", want, got)
 		}
 	}
 }

@@ -453,3 +453,34 @@ func TestArchivePresentLooksAfresh(t *testing.T) {
 		t.Fatal("back: not present")
 	}
 }
+
+// #283: every check is a step of the watchdog, whatever it finds; one that
+// waits for a disk that does not answer is none.
+func TestEveryCheckIsAStep(t *testing.T) {
+	h := newHost(t)
+	steps := 0
+	w := h.watchdog(func(o *recording.Options) { o.Step = func() { steps++ } })
+	h.tick(w)
+	h.store = errors.New("disk I/O error")
+	h.tick(w)
+	if steps != 2 {
+		t.Fatalf("%d steps", steps)
+	}
+	hangs := make(chan struct{})
+	w = h.watchdog(func(o *recording.Options) {
+		o.Step = func() { steps++ }
+		o.Probe = func(string) error { <-hangs; return nil }
+	})
+	done := make(chan struct{})
+	go func() { defer close(done); w.Check(context.Background()) }()
+	select {
+	case <-done:
+		t.Fatal("the check did not wait for its disk")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if steps != 2 {
+		t.Fatal("a check that hangs is a step")
+	}
+	close(hangs)
+	<-done
+}

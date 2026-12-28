@@ -5,7 +5,17 @@ import { recordingStop, type RecordingStop } from "@/lib/recording";
 import type { Hive } from "@/lib/hives";
 
 /** What to do about a reason that is not about a disk to connect. */
-const HINTS: Record<string, string> = { archive_changed: "recording.restart", engine_down: "recording.engine" };
+const HINTS: Record<string, string> = { archive_changed: "recording.restart" };
+
+const hintOf = (s: RecordingStop) => (s.reason === "engine_down" ? engineHint(s) : (HINTS[s.reason] ?? "recording.hint"));
+
+const ENGINE_HINTS: Record<string, string> = { no_answer: "recording.engineHangs", takes_no_camera: "recording.engineRefuses" };
+
+/** The cloud does not know what is wrong with the engine (#290). */
+function engineHint(s: RecordingStop) {
+  if (s.source === "cloud") return "recording.engineDown";
+  return ENGINE_HINTS[s.engine ?? ""] ?? "recording.engine";
+}
 
 /**
  * The red banner of a hive that stopped recording (#172), on the hive page
@@ -21,7 +31,7 @@ export function RecordingStoppedNotice({ hive, client }: { hive: Hive; client: H
   return (
     <section role="alert" className="card error text-sm space-y-1" data-testid="recording-stopped" data-source={stop.source}>
       <p className="font-medium">{t("recording.stopped", { time: new Date(stop.since).toLocaleString(i18n.language), reason })}</p>
-      <p>{t(HINTS[stop.reason] ?? "recording.hint")}</p>
+      <p>{t(hintOf(stop))}</p>
       {stop.source === "cloud" && <p className="muted">{t("recording.lastWord")}</p>}
     </section>
   );

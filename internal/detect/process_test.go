@@ -338,12 +338,22 @@ func nices(t *testing.T, pid int) map[string]string {
 }
 
 // The sidecar is nice from its first moment, in every thread, and nothing of
-// the Hive is but the thread that waits for it, which ends with it.
+// the Hive is but the thread that waits for it, which ends with it. The Hive's
+// own value is not 0 when the tests themselves run at a lower priority; a
+// thread the Go runtime adds meanwhile has it too.
 func TestTheSidecarIsNiceAndTheHiveIsNot(t *testing.T) {
 	before := nices(t, os.Getpid())
+	own := 19 // the lowest of all: this very thread may be one a sidecar was started on
+	for _, nice := range before {
+		n, err := strconv.Atoi(nice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		own = min(own, n)
+	}
 	lowered := func() (threads []string) {
 		for thread, nice := range nices(t, os.Getpid()) {
-			if nice != "0" && before[thread] != nice {
+			if nice != strconv.Itoa(own) && before[thread] != nice {
 				threads = append(threads, thread)
 			}
 		}
@@ -351,9 +361,12 @@ func TestTheSidecarIsNiceAndTheHiveIsNot(t *testing.T) {
 	}
 	p, _ := ready4(t, "ok", nil)
 	for thread, nice := range nices(t, p.pid()) {
-		if nice != "10" {
+		if nice != strconv.Itoa(max(own, niceness)) {
 			t.Errorf("the sidecar's thread %s has the nice value %s", thread, nice)
 		}
+	}
+	if own >= niceness {
+		return // the thread that waits has no other value than the rest
 	}
 	if l := lowered(); len(l) != 1 {
 		t.Fatalf("threads of the Hive at a lower priority: %v, want one", l)

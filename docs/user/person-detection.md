@@ -63,18 +63,36 @@ there: no badge, no filter and no choice for notifications.
 
 ## What the app shows
 
-Open a camera and, under the timeline, **Events**:
+Open a camera. A day on which the hive detected persons shows them in three
+places, and each of them plays the recording from five seconds before the person
+was first seen, so that you see them come in:
 
-- **The badge.** Motion in which the hive detected a person says *Person
-  detected*, with the time the person was first seen and, below, the motion it
-  belongs to. Click it to play the recording from that moment. The timeline
-  shows a small sign of a person at the same place.
-- **The picture.** Beside it is the cut-out with the person, the one of that
-  motion the hive was surest of. While the recordings are locked, the pictures
-  stay hidden; that a person was detected remains visible.
-- **The filter.** *Persons (n)* lists only the motion with a person, *All*
-  everything again. When there is none that day, it says *No person detected*,
-  which means no more than [above](#person-detection).
+- **The pictures.** *Persons (n)*, right under the timeline and above the days,
+  shows the cut-out of each person, newest first, with the time the person was
+  first seen. When the camera opens live, a phone shows the pictures under the
+  timeline; on a computer usually only their upper edge is in sight, and the
+  whole row is one scroll down. Click or tap a picture to play. The row scrolls
+  sideways when there are more than fit; with the keyboard, Tab leads into it
+  and the arrow keys along it. Each cut-out is the one of that motion the hive
+  was surest of, and it can change to a better one while the motion goes on. A
+  small cut-out is shown small: the hive keeps no larger one.
+- **The sign on the timeline.** A small sign of a person stands where the person
+  was first seen. With the mouse on it, or on reaching it with the Tab and arrow
+  keys, it shows the picture until you scroll; a click plays. On a phone a tap
+  plays at once, and the row below moves to the picture. Signs that would lie on
+  top of each other are left out; zoom in to see them all.
+- **The event list.** Under **Events**, motion with a person says *Person
+  detected*, with its picture, the time the person was first seen and, below, the
+  motion it belongs to. *Persons (n)* lists only those, *All* everything again.
+  When there is none that day, it says *No person detected*, which means no more
+  than [above](#person-detection).
+
+While the recordings are locked, the pictures stay hidden: instead of the row
+one line says how many persons there are, and the owner can unlock from there.
+The signs on the timeline and the event list still show when a person was
+detected. Now and then there is a sign of a person instead of the cut-out; it
+plays the recording like any other. See [A person without a
+picture](#a-person-without-a-picture).
 
 People you share a camera with see the same for that camera.
 
@@ -187,6 +205,35 @@ video](cameras.md#person-detection-and-the-cameras-video).
 - Has the hive just started? Give it a minute.
 - Otherwise look into the [hive's log](troubleshooting.md#logs) for
   `object detect`: those lines say whether the detector runs, and if not, why.
+
+## A person without a picture
+
+The cut-out is kept only beside a recording of the same moment. When the hive
+has none, because the camera had just dropped out for example, or cannot write
+it, the app shows the sign of a person in its place. The motion, the time and
+whatever was recorded are there as usual.
+
+Hives up to v0.1.13 could also lose the cut-out while they were recording: for
+as long as a recording from the future lay in the archive, left by a computer
+clock that had been ahead, or on a disk that does not keep the time of a file up
+to date while it is written. Newer versions lose fewer, but still some:
+
+- When the computer's clock is set back, the cut-outs can be missing until the
+  hive begins its next recording file. That takes 10 minutes at most, unless you
+  changed the length of the files (`segment_minutes`), and 2 minutes at most with
+  encrypted recordings.
+- Some disks, network drives most likely, show neither the time nor the size of
+  a file that is being written. There the hive cannot tell that it is recording.
+
+A cut-out that is lost cannot be made again; play the recording instead.
+
+Newer versions also say why. About a minute after the motion has ended, the
+[hive's log](troubleshooting.md#logs) has a line `a person without a picture`
+with the camera, the time and, under `err`, the reason. On Linux:
+
+```bash
+journalctl -u camhive-hive | grep "a person without a picture"
+```
 
 ## Which Linux
 

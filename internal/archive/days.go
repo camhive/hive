@@ -73,7 +73,11 @@ func (i *Index) RemoveFile(seg Segment, remove func(path string) error) (string,
 	defer i.place.Unlock()
 	thumbs, listErr := thumbnailsOf(seg)
 	_, thumbErr := removeEach(thumbs, remove)
-	removed, err := removeEach(append(copiesOf(seg), i.takeStrays(seg)...), remove)
+	copies := copiesOf(seg)
+	for _, p := range copies {
+		delete(i.stuck, p)
+	}
+	removed, err := removeEach(append(copies, i.takeStrays(seg)...), remove)
 	thumbErr = errors.Join(listErr, thumbErr)
 	switch {
 	case err != nil:
@@ -86,8 +90,17 @@ func (i *Index) RemoveFile(seg Segment, remove func(path string) error) (string,
 	return removed, nil
 }
 
+// StaysError is a file that could not be removed.
+type StaysError struct {
+	Path string
+	Err  error
+}
+
+func (e *StaysError) Error() string { return e.Err.Error() }
+func (e *StaysError) Unwrap() error { return e.Err }
+
 // removeEach deletes paths with remove, those that are there: the first
-// it deleted ("" for none), and every failure.
+// it deleted ("" for none), and every failure (StaysError).
 func removeEach(paths []string, remove func(path string) error) (first string, err error) {
 	var failed []error
 	for _, p := range paths {
@@ -96,7 +109,7 @@ func removeEach(paths []string, remove func(path string) error) (first string, e
 		case err == nil && first == "":
 			first = p
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
-			failed = append(failed, err)
+			failed = append(failed, &StaysError{Path: p, Err: err})
 		}
 	}
 	return first, errors.Join(failed...)
@@ -288,9 +301,9 @@ func daysWithout(t tree, held map[string]bool, began time.Time) map[string]time.
 
 // File moves every closed segment that is not in its day directory into
 // it: a rename, never a copy or a delete, and the row takes the new path.
-// The newest segment of each stream stays, and so does any plain file
-// modified within WritingWindow (or after now: the clock stepped back), so
-// a file the engine may still write is never moved. A file already at the
+// The newest segment of each stream stays, where the recording watchdog
+// looks for it (Newest), and so does any file the engine may still write
+// (Writing). A file already at the
 // destination is never replaced, and a sealed segment waits while its
 // plain leftover lies beside it. One day directory at a time under the
 // index lock, synced before its rows change; it stops with ctx. Running
@@ -355,10 +368,9 @@ func (i *Index) fileDay(ctx context.Context, dir string, segs []Segment) (int, e
 	var moved []Segment
 	from := map[string]bool{}
 	var failed []error
-	now := i.now()
 	for _, seg := range segs {
 		to := filepath.Join(dir, filepath.Base(seg.Path))
-		ok, err := i.fileOne(seg, to, now)
+		ok, err := i.fileOne(seg, to)
 		if err != nil {
 			failed = append(failed, err)
 		}
@@ -383,10 +395,10 @@ func (i *Index) fileDay(ctx context.Context, dir string, segs []Segment) (int, e
 }
 
 // fileOne renames one segment to to; false when it stays where it is.
-func (i *Index) fileOne(seg Segment, to string, now time.Time) (bool, error) {
+func (i *Index) fileOne(seg Segment, to string) (bool, error) {
 	i.place.Lock()
 	defer i.place.Unlock()
-	if ok, err := ready(seg, now); !ok || err != nil {
+	if ok, err := i.ready(seg); !ok || err != nil {
 		return false, err
 	}
 	// Nothing else writes a day directory while the hive runs (move-data
@@ -403,17 +415,19 @@ func (i *Index) fileOne(seg Segment, to string, now time.Time) (bool, error) {
 	case err != nil:
 		return false, fmt.Errorf("archive: file %s: %w", seg.Path, err)
 	}
+	i.watch.move(seg.Path, to)
+	i.freed(seg.Path, "filed")
 	return true, nil
 }
 
-// ready says whether a segment can be filed now: its file is there, the
-// engine cannot be writing it (a plain file modified within WritingWindow
-// of now, before or after, may be the engine's: the clock may have
-// stepped back behind its name), and no plain leftover of its seal lies beside it (the
-// sealer removes that first).
-func ready(seg Segment, now time.Time) (bool, error) {
-	st, err := os.Lstat(seg.Path)
+// ready says whether a segment can be filed now: its file is there, neither
+// the engine is writing it nor the index reading it, and no plain leftover of
+// its seal lies beside it (the sealer removes that first).
+func (i *Index) ready(seg Segment) (bool, error) {
+	_, err := os.Lstat(seg.Path)
 	switch {
+	case i.busy(seg.Path):
+		return false, nil
 	case errors.Is(err, fs.ErrNotExist):
 		return false, nil // deleted or sealed since the rows were read
 	case err != nil:
@@ -422,6 +436,5 @@ func ready(seg Segment, now time.Time) (bool, error) {
 		_, err := os.Lstat(strings.TrimSuffix(seg.Path, SealedExt))
 		return err != nil, nil
 	}
-	age := now.Sub(st.ModTime()) // the engine cannot write in the future: far ahead is not being written
-	return age >= WritingWindow || age <= -WritingWindow, nil
+	return !i.Writing(seg), nil
 }

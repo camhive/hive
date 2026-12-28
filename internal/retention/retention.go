@@ -91,8 +91,7 @@ func (p Policy) cap(days int) int {
 // FS is the filesystem the sweeper acts on (real disk or a test double).
 type FS interface {
 	Remove(path string) error
-	Free(dir string) (int64, error)          // bytes available to us on dir's volume
-	Modified(path string) (time.Time, error) // last write to a file
+	Free(dir string) (int64, error) // bytes available to us on dir's volume
 }
 
 // Options tune the sweeper.
@@ -105,7 +104,14 @@ type Options struct {
 	Present      func() bool      // whether the archive is there to measure; default: always
 	ArchiveDir   string           // the volume to measure
 	Logger       *slog.Logger
-	Exports      Exports // old exports to remove first; nil: none
+	// OnOwnerDeletion is called when a sweep removed files of an owner's
+	// deletion that had to wait, when nothing of it is left, and when it
+	// gave up on what is.
+	OnOwnerDeletion func(OwnerDeletion)
+	// LookAgain is how soon after an owner's deletion Run looks for files
+	// that turned up late; default: 10 seconds.
+	LookAgain time.Duration
+	Exports   Exports // old exports to remove first; nil: none
 }
 
 // Exports is what the sweeper needs from the export manager.
@@ -118,7 +124,7 @@ type Exports interface {
 type Report struct {
 	ByAge       int
 	BySpace     int
-	ByOwner     int   // waiting owner deletions finished (ADR-0016)
+	ByOwner     int   // segments an owner's deletion had to wait for (ADR-0016)
 	Thumbnails  int   // segments deleted of which a thumbnail stays for now
 	Bytes       int64 // footage
 	Exports     int
@@ -144,6 +150,9 @@ type Sweeper struct {
 	limMu  sync.Mutex // not mu: a change must not wait for a long sweep
 	limits Limits
 
+	waits map[int64]wait // by the id of the stored deletion; under mu
+	again chan struct{}  // Run sweeps now
+
 	spaceActive atomic.Bool // the last sweep deleted for space or missed the floor
 }
 
@@ -164,6 +173,12 @@ func New(idx *archive.Index, repo *store.Segments, policy Policy, opts Options) 
 	if opts.OnSpaceOff == nil {
 		opts.OnSpaceOff = func() {}
 	}
+	if opts.OnOwnerDeletion == nil {
+		opts.OnOwnerDeletion = func(OwnerDeletion) {}
+	}
+	if opts.LookAgain == 0 {
+		opts.LookAgain = 10 * time.Second
+	}
 	if opts.Present == nil {
 		opts.Present = func() bool { return true }
 	}
@@ -171,6 +186,7 @@ func New(idx *archive.Index, repo *store.Segments, policy Policy, opts Options) 
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
 	return &Sweeper{idx: idx, repo: repo, policy: policy, opts: opts, log: opts.Logger,
+		waits: map[int64]wait{}, again: make(chan struct{}, 1),
 		limits: Limits{DefaultDays: policy.DefaultDays, MinFreeBytes: policy.MinFreeBytes}}
 }
 
@@ -209,18 +225,16 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 		return Report{}, err
 	}
 	var rep Report
-	if err := s.finishPending(ctx, &rep); err != nil {
-		return rep, err
-	}
+	ownerErr := s.goOnWithPending(ctx, &rep) // stops neither rule: a full disk would stop recording
 	segs, err := s.idx.All(ctx)
 	if err != nil {
-		return rep, err
+		return rep, errors.Join(ownerErr, err)
 	}
 	now := s.opts.Now()
 	if err := s.pruneExports(ctx, now, &rep); err != nil {
-		return rep, err
+		return rep, errors.Join(ownerErr, err)
 	}
-	return rep, errors.Join(s.ageThenSpace(ctx, p, segs, now, &rep), s.orphanThumbnails())
+	return rep, errors.Join(ownerErr, s.ageThenSpace(ctx, p, segs, now, &rep), s.orphanThumbnails())
 }
 
 // orphanThumbnails removes thumbnails whose footage is gone and what a
@@ -284,7 +298,7 @@ func (s *Sweeper) byAge(ctx context.Context, p Policy, segs []archive.Segment, n
 	}
 	remaining := segs[:0:0]
 	for _, seg := range segs {
-		if !expired(seg, p.days(own, seg.Camera), now) {
+		if !expired(seg, p.days(own, seg.Camera), now) || s.idx.Writing(seg) {
 			remaining = append(remaining, seg)
 			continue
 		}
@@ -322,6 +336,9 @@ func (s *Sweeper) freeSpace(ctx context.Context, want int64, segs []archive.Segm
 		if free >= want {
 			s.spaceDone(free, want, rep)
 			return nil
+		}
+		if s.idx.Writing(seg) { // its row is of before it was written on
+			continue
 		}
 		if err := s.remove(ctx, seg, "space", rep); err != nil {
 			return err
@@ -382,7 +399,8 @@ func (s *Sweeper) remove(ctx context.Context, seg archive.Segment, reason string
 	return nil
 }
 
-// Run sweeps now and then every interval until ctx is cancelled.
+// Run sweeps now and then every interval until ctx is cancelled, and once
+// more soon after an owner's deletion (Options.LookAgain).
 func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -396,6 +414,7 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-s.again:
 		}
 	}
 }
@@ -414,13 +433,4 @@ func (osFS) Remove(path string) error {
 	}
 	archive.RemoveEmptyDay(path)
 	return nil
-}
-
-// Modified returns a file's last write time.
-func (osFS) Modified(path string) (time.Time, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return st.ModTime(), nil
 }

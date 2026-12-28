@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { QueryClient } from "@tanstack/react-query";
 import { App } from "../src/App";
+import i18n from "../src/i18n";
 import { makeRouter } from "../src/router";
 import { transport } from "../src/lib/transport";
 import { resetCloudForTest } from "../src/lib/cloud";
@@ -26,6 +27,7 @@ function stub(hive: Record<string, unknown>, status: Status) {
       switch (`${req.method} ${u.pathname}`) {
         case "GET /healthz": return json(200, {});
         case "GET /v0/hive/updates": return json(200, current);
+        case "GET /v0/cameras": return json(200, [{ id: "cam_1", name: "Front door", group: "", enabled: true }]);
         case "PUT /v0/hive/updates": {
           const s = JSON.parse(body) as Status;
           if (s.update_window === "05:00-05:00") return json(400, { code: "invalid_update_window", message: "" });
@@ -140,5 +142,120 @@ describe("updates in the hive settings (#82)", () => {
     const deletion = await screen.findByRole("region", { name: "Delete recordings" });
     await user.click(within(deletion).getByRole("button", { name: "Update now" }));
     await waitFor(() => expect(calls).toContain("POST /v0/hive/updates/install"));
+  });
+
+  it("says that an update was not compared by its cameras and why, in both languages (#252)", async () => {
+    const shown = async (not_compared: string | undefined, name: string, button: string) => {
+      cleanup();
+      stub({ ...baseHive, capabilities: ["updates"] }, { ...status, last: { action: "update.applied", from: "0.1.14", to: "0.1.15", at: "2026-12-27T02:10:00Z", not_compared } });
+      const user = mount();
+      const section = await screen.findByRole("region", { name });
+      await user.click(await within(section).findByRole("button", { name: button }));
+      expect(await within(section).findByTestId("update-last")).toHaveTextContent("0.1.15");
+      return within(section).queryByTestId("update-not-compared")?.textContent;
+    };
+    expect(await shown("crashing", "Updates", "Manage updates…")).toBe("Version 0.1.14 was not running properly: it kept stopping. So the cameras were not compared. Please check that they record.");
+    expect(await shown("no_answer", "Updates", "Manage updates…")).toBe("Version 0.1.14 was not running properly: it did not answer its updater. So the cameras were not compared. Please check that they record.");
+    expect(await shown("waits_for_disk", "Updates", "Manage updates…")).toBe("Version 0.1.14 was not running properly: it waited for its data disk for a day. So the cameras were not compared. Please check that they record.");
+    expect(await shown(undefined, "Updates", "Manage updates…")).toBeUndefined();
+    await i18n.changeLanguage("de");
+    try {
+      expect(await shown("crashing", "Updates", "Updates verwalten…")).toBe("Version 0.1.14 lief nicht richtig: Sie ist immer wieder abgebrochen. Deshalb wurden die Kameras nicht verglichen. Bitte prüfen Sie, ob sie aufnehmen.");
+      expect(await shown("no_answer", "Updates", "Updates verwalten…")).toBe("Version 0.1.14 lief nicht richtig: Sie hat ihrem Updater nicht geantwortet. Deshalb wurden die Kameras nicht verglichen. Bitte prüfen Sie, ob sie aufnehmen.");
+      expect(await shown("waits_for_disk", "Updates", "Updates verwalten…")).toBe("Version 0.1.14 lief nicht richtig: Sie hat einen Tag lang auf die Festplatte mit ihren Daten gewartet. Deshalb wurden die Kameras nicht verglichen. Bitte prüfen Sie, ob sie aufnehmen.");
+    } finally {
+      await i18n.changeLanguage("en");
+    }
+  });
+
+  it("says that an update waits and until when, in both languages (#252)", async () => {
+    const until = new Date(Date.now() + 240_000).toISOString();
+    const at = (lng: string) => new Date(until).toLocaleTimeString(lng, { hour: "2-digit", minute: "2-digit" });
+    const shown = async (reason: string, name: string, button: string) => {
+      cleanup();
+      stub({ ...baseHive, capabilities: ["updates"] }, { ...status, put_off: { version: "0.1.7", reason, until } });
+      const user = mount();
+      const section = await screen.findByRole("region", { name });
+      await user.click(await within(section).findByRole("button", { name: button }));
+      return (await within(section).findByTestId("update-available")).textContent;
+    };
+    expect(await shown("starting", "Updates", "Manage updates…")).toBe(`Version 0.1.7 waits: the hive has just started, and its updater first has to see which cameras record. It goes on by itself by ${at("en")}.`);
+    expect(await shown("no_answer", "Updates", "Manage updates…")).toBe(`Version 0.1.7 was put off: the hive does not answer its updater, which could then not notice a broken update. The next try is by ${at("en")}. The first try after two hours without an answer installs the update anyway.`);
+    expect(await shown("disk", "Updates", "Manage updates…")).toBe("Version 0.1.7 was put off: the hive's data disk was missing. The update is tried again when the disk is back, and installed without comparing cameras if it stays away for a day.");
+    expect(await shown("held", "Updates", "Manage updates…")).toBe("Version 0.1.7 waits: it kept standing still on this computer. The hive first checks whether the version running now does so too; if that one runs well for an hour, version 0.1.7 is not installed again.");
+    await i18n.changeLanguage("de");
+    try {
+      expect(await shown("starting", "Updates", "Updates verwalten…")).toBe(`Version 0.1.7 wartet: Der Hive ist gerade erst gestartet, und sein Updater muss zuerst sehen, welche Kameras aufnehmen. Es geht bis ${at("de")} Uhr von selbst weiter.`);
+      expect(await shown("no_answer", "Updates", "Updates verwalten…")).toBe(`Version 0.1.7 wurde verschoben: Der Hive antwortet seinem Updater nicht, der ein fehlerhaftes Update dann nicht bemerken könnte. Der nächste Versuch kommt bis ${at("de")} Uhr. Der erste Versuch nach zwei Stunden ohne Antwort installiert das Update trotzdem.`);
+      expect(await shown("disk", "Updates", "Updates verwalten…")).toBe("Version 0.1.7 wurde verschoben: Die Festplatte mit den Daten des Hives fehlte. Das Update wird erneut versucht, sobald sie wieder da ist, und ohne Vergleich der Kameras installiert, wenn sie einen Tag lang fehlt.");
+      expect(await shown("held", "Updates", "Updates verwalten…")).toBe("Version 0.1.7 wartet: Sie ist auf diesem Computer immer wieder stehen geblieben. Der Hive prüft zuerst, ob die jetzt laufende Version das auch tut; läuft diese eine Stunde lang gut, wird Version 0.1.7 nicht noch einmal installiert.");
+    } finally {
+      await i18n.changeLanguage("en");
+    }
+  });
+
+  it("says that a version does not run well and stays, and why, in both languages (#283)", async () => {
+    const at = "2026-12-27T02:10:00Z";
+    const shown = async (reason: string, button: string) => {
+      cleanup();
+      stub({ ...baseHive, capabilities: ["updates"] }, { ...status, last: { action: "update.not_rolled_back", from: "0.1.14", to: "0.1.15", at, reason } });
+      const user = mount();
+      const section = await screen.findByRole("region", { name: "Updates" });
+      await user.click(await within(section).findByRole("button", { name: button }));
+      return (await within(section).findByTestId("update-last")).textContent;
+    };
+    expect(await shown("crashing", "Manage updates…")).toBe(`Version 0.1.15 keeps standing still, and the hive restarts it each time. It did not go back to version 0.1.14 on ${new Date(at).toLocaleString("en")}, because that one kept stopping. A newer version will replace it.`);
+    expect(await shown("no_answer", "Manage updates…")).toBe(`Version 0.1.15 keeps standing still, and the hive restarts it each time. It did not go back to version 0.1.14 on ${new Date(at).toLocaleString("en")}, because that one did not answer its updater. A newer version will replace it.`);
+    expect(await shown("not_written", "Manage updates…")).toBe(`Version 0.1.15 did not run well, but the hive could not go back to version 0.1.14 on ${new Date(at).toLocaleString("en")}: its updater cannot write to the disk. It tries again by itself. Please check the disk of the computer.`);
+    expect(await shown("no_version", "Manage updates…")).toBe(`Version 0.1.15 does not run well, and version 0.1.14 is no longer stored to go back to (${new Date(at).toLocaleString("en")}). A newer version will replace it.`);
+    await i18n.changeLanguage("de");
+    try {
+      expect(await shown("crashing", "Updates verwalten…")).toBe(`Version 0.1.15 bleibt immer wieder stehen, und der Hive startet sie jedes Mal neu. Er ist am ${new Date(at).toLocaleString("de")} nicht zu Version 0.1.14 zurückgekehrt, weil diese sich immer wieder beendet hat. Eine neuere Version wird sie ersetzen.`);
+      expect(await shown("no_answer", "Updates verwalten…")).toBe(`Version 0.1.15 bleibt immer wieder stehen, und der Hive startet sie jedes Mal neu. Er ist am ${new Date(at).toLocaleString("de")} nicht zu Version 0.1.14 zurückgekehrt, weil diese ihrem Updater nicht geantwortet hat. Eine neuere Version wird sie ersetzen.`);
+      expect(await shown("not_written", "Updates verwalten…")).toBe(`Version 0.1.15 lief nicht gut, aber der Hive konnte am ${new Date(at).toLocaleString("de")} nicht zu Version 0.1.14 zurückkehren: Sein Updater kann nicht auf die Festplatte schreiben. Er versucht es von selbst wieder. Bitte prüfen Sie die Festplatte des Computers.`);
+      expect(await shown("no_version", "Updates verwalten…")).toBe(`Version 0.1.15 läuft nicht gut, und Version 0.1.14 ist nicht mehr gespeichert, um zu ihr zurückzukehren (${new Date(at).toLocaleString("de")}). Eine neuere Version wird sie ersetzen.`);
+    } finally {
+      await i18n.changeLanguage("en");
+    }
+  });
+
+  it("says which cameras a rollback was for and why, in both languages (#252)", async () => {
+    const back = { action: "update.rolled_back", from: "0.1.14", to: "0.1.15", at: "2026-12-27T02:10:00Z" };
+    const open = async (last: Status, name: string, button: string) => {
+      stub({ ...baseHive, capabilities: ["updates"] }, { ...status, last });
+      const user = mount();
+      const section = await screen.findByRole("region", { name });
+      await user.click(await within(section).findByRole("button", { name: button }));
+      expect(await within(section).findByTestId("update-last")).toHaveTextContent("0.1.15");
+      return section;
+    };
+    // cam_1 has a name; cam_2 was removed since; cam_3's reason is a newer hive's.
+    const cameras = [{ camera: "cam_1", reason: "no_video" }, { camera: "cam_2" }, { camera: "cam_3", reason: "out_of_paper" }, { camera: "cam_4", reason: "redirect", same_rule: true }];
+    let section = await open({ ...back, cameras }, "Updates", "Manage updates…");
+    await waitFor(() => expect(within(section).getAllByRole("listitem").map((i) => i.textContent)).toEqual([
+      "Front door: The hive reaches the camera but gets no video.",
+      "cam_2: The new version gave no reason.",
+      "cam_3: The hive could not tell why.",
+      "cam_4: The camera refers the hive to another address. Version 0.1.14 has the same rule: either version 0.1.15 applies it wrongly, or the camera changed during the update.",
+    ]));
+    expect(within(section).getByTestId("update-missing")).toHaveTextContent("These cameras recorded before, but not with version 0.1.15:");
+    cleanup();
+
+    section = await open(back, "Updates", "Manage updates…"); // the version died, or the updater is older
+    expect(within(section).queryByTestId("update-missing")).toBeNull();
+    cleanup();
+
+    await i18n.changeLanguage("de");
+    try {
+      section = await open({ ...back, cameras: cameras.filter((c) => c.camera !== "cam_3") }, "Updates", "Updates verwalten…");
+      await waitFor(() => expect(within(section).getAllByRole("listitem").map((i) => i.textContent)).toEqual([
+        "Front door: Der Hive erreicht die Kamera, bekommt aber kein Video.",
+        "cam_2: Die neue Version hat keinen Grund genannt.",
+        "cam_4: Die Kamera verweist den Hive an eine andere Adresse. Version 0.1.14 hat dieselbe Regel: Entweder wendet Version 0.1.15 sie falsch an, oder die Kamera hat sich während des Updates geändert.",
+      ]));
+      expect(within(section).getByTestId("update-missing")).toHaveTextContent("Diese Kameras haben vorher aufgenommen, mit Version 0.1.15 aber nicht:");
+    } finally {
+      await i18n.changeLanguage("en");
+    }
   });
 });

@@ -5,7 +5,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { unwrapHive, type hiveComponents } from "@camhive/api";
 import { errorMessage } from "@/lib/errors";
 import { useGrant } from "@/lib/useGrant";
-import { useHiveClient, useUpdateStatus } from "@/lib/hiveApi";
+import { useCameras, useHiveClient, useUpdateStatus } from "@/lib/hiveApi";
+import { reasonText } from "@/lib/cameraOffline";
 import { useHiveCapability } from "@/lib/capabilities";
 import { NeedsUpdate } from "@/components/NeedsUpdate";
 import { Facts, PanelRow } from "@/components/SettingsLayout";
@@ -14,6 +15,7 @@ import type { Hive } from "@/lib/hives";
 
 type UpdateStatus = hiveComponents["schemas"]["UpdateStatus"];
 type UpdateSettings = hiveComponents["schemas"]["UpdateSettings"];
+type LastUpdate = NonNullable<UpdateStatus["last"]>;
 
 /**
  * The owner's update settings and status (#82, ADR-0018 §6): mode, window,
@@ -75,7 +77,7 @@ function UpdatesForm({ hive, status, save, install }: FormProps) {
   };
   return (
     <form onSubmit={submit} className="text-sm">
-      <UpdateState status={status} onInstall={() => void run(install, t("updates.requested"))} />
+      <UpdateState hive={hive} status={status} onInstall={() => void run(install, t("updates.requested"))} />
       <div className="grid gap-3 sm:grid-cols-2 my-4">
         <label className="block"><span className="block mb-1 font-medium">{t("updates.mode")}</span>
           <select className="input" value={form.updates} onChange={(e) => change({ updates: e.target.value as UpdateSettings["updates"] })}>
@@ -104,16 +106,27 @@ function UpdatesForm({ hive, status, save, install }: FormProps) {
   );
 }
 
-/** What waits: in manual mode for Update now, in automatic mode for the window. */
-function waiting(t: TFunction, status: UpdateStatus): string {
+/** What waits: for the hive after a start, in manual mode for Update now, in automatic mode for the window. */
+function waiting(t: TFunction, language: string, status: UpdateStatus): string {
+  if (status.put_off) {
+    const { version, reason, until } = status.put_off;
+    const time = new Date(until).toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" });
+    return t(`updates.putOff.${reason}`, { version, time });
+  }
   if (!status.available) return t("updates.noneWaiting");
   if (status.updates === "manual") return t("updates.available", { version: status.available });
   const [from, to] = status.update_window.split("-");
   return t("updates.inWindow", { version: status.available, from, to });
 }
 
+/** What the last update came to: installed, taken back, or not well and staying. */
+function lastText(last: LastUpdate): string {
+  if (last.action === "update.not_rolled_back") return `updates.lastStays.${last.reason ?? "no_version"}`;
+  return last.action === "update.applied" ? "updates.lastApplied" : "updates.lastRolledBack";
+}
+
 /** Running version, why a build never updates, the offer and the last result. */
-function UpdateState({ status, onInstall }: { status: UpdateStatus; onInstall: () => void }) {
+function UpdateState({ hive, status, onInstall }: { hive: Hive; status: UpdateStatus; onInstall: () => void }) {
   const { t, i18n } = useTranslation();
   const last = status.last;
   return (
@@ -122,16 +135,38 @@ function UpdateState({ status, onInstall }: { status: UpdateStatus; onInstall: (
       {!status.supported && <p className="callout">{t(`updates.unsupported.${status.unsupported_reason ?? "no_updater"}`)}</p>}
       {status.settings_need_restart && <p className="callout">{t("updates.needRestart")}</p>}
       {last && (
-        <p data-testid="update-last">{t(last.action === "update.applied" ? "updates.lastApplied" : "updates.lastRolledBack",
+        <p data-testid="update-last">{t(lastText(last),
           { from: last.from, to: last.to, date: new Date(last.at).toLocaleString(i18n.language) })}</p>
       )}
+      {last?.not_compared && (
+        <p className="callout" data-testid="update-not-compared">
+          {t(`updates.notCompared.${last.not_compared}`, { from: last.from })}</p>
+      )}
+      {last?.cameras && <MissingCameras hive={hive} from={last.from} to={last.to} cameras={last.cameras} />}
       {status.supported && (
         <div className="flex flex-wrap items-center gap-3" data-testid="update-available">
-          <span>{waiting(t, status)}</span>
+          <span>{waiting(t, i18n.language, status)}</span>
           {status.available && <button type="button" className="btn btn-secondary btn-sm" onClick={onInstall}>{t("updates.updateNow")}</button>}
         </div>
       )}
       {status.supported && status.needs_package && <p className="callout" data-testid="update-needs-package">{t("updates.needsPackage", { version: status.needs_package })}</p>}
+    </div>
+  );
+}
+
+/** The cameras a rollback was for (#252), by name while the hive still has them. */
+function MissingCameras({ hive, from, to, cameras }: { hive: Hive; from: string; to: string; cameras: NonNullable<LastUpdate["cameras"]> }) {
+  const { t } = useTranslation();
+  const known = useCameras(hive, useHiveClient(hive, useGrant(hive).grant)).data;
+  return (
+    <div data-testid="update-missing">
+      <p>{t("updates.missing", { version: to })}</p>
+      <ul className="list-disc pl-5">
+        {cameras.map(({ camera, reason, same_rule }) => (
+          <li key={camera}>{known?.find((c) => c.id === camera)?.name ?? camera}: {reason ? reasonText(reason, t) : t("updates.missingNoReason")}
+            {same_rule && ` ${t("updates.missingSameRule", { from, to })}`}</li>
+        ))}
+      </ul>
     </div>
   );
 }

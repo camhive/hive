@@ -27,6 +27,7 @@ func TestBundleContainsEverythingAndNoSecrets(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(paths.Logs, "hive-2026-11-08.log"), []byte(`{"msg":"old"}`+"\n"), 0o600)
 	_ = os.MkdirAll(filepath.Join(paths.Data, "engine"), 0o750)
 	_ = os.WriteFile(filepath.Join(paths.Data, "engine", "mediamtx.log"), []byte("mtx\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(paths.Data, "engine", "mediamtx.log.1"), []byte("why it died\n"), 0o600)
 	_ = os.WriteFile(paths.Key, []byte("-----BEGIN PRIVATE KEY-----\nSECRETKEY\n-----END PRIVATE KEY-----\n"), 0o600)
 
 	st, err := store.Open(context.Background(), paths.DB, make([]byte, 32))
@@ -48,7 +49,7 @@ func TestBundleContainsEverythingAndNoSecrets(t *testing.T) {
 	if filepath.Dir(out) != paths.Data || !strings.HasPrefix(filepath.Base(out), "camhive-diag-") || !strings.HasSuffix(out, ".zip") {
 		t.Fatalf("bundle path = %s", out)
 	}
-	want := []string{"README.txt", "versions.json", "config.yaml", "cameras.json", "actions.json", "deletions.json", "disk.json", "logs/hive.log", "logs/hive-2026-11-08.log", "engine/mediamtx.log"}
+	want := []string{"README.txt", "versions.json", "config.yaml", "cameras.json", "actions.json", "deletions.json", "disk.json", "logs/hive.log", "logs/hive-2026-11-08.log", "engine/mediamtx.log", "engine/mediamtx.log.1"}
 	for _, w := range want {
 		if !contains(entries, w) {
 			t.Errorf("bundle missing %s (have %v)", w, entries)

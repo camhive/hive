@@ -60,9 +60,7 @@ func newThumbs(t *testing.T) *thumbs {
 			}
 		}
 	}
-	if _, err := f.idx.Reconcile(ctx, f.root); err != nil {
-		t.Fatal(err)
-	}
+	f.idx = watched(t, st, f.root, archive.WithRecipient(func() (age.Recipient, error) { return to, nil }))
 	return f
 }
 
@@ -129,8 +127,6 @@ func (fullDisk) Remove(path string) error {
 	archive.RemoveEmptyDay(path)
 	return err
 }
-
-func (fullDisk) Modified(string) (time.Time, error) { return time.Time{}, nil }
 
 func (d fullDisk) Free(string) (int64, error) {
 	if _, err := os.Stat(d.segment); err == nil {

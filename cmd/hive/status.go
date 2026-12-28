@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/camhive/hive/internal/hiveagent"
 	"github.com/camhive/hive/internal/hiveapp"
 	"github.com/camhive/hive/internal/hiveconfig"
+	"github.com/camhive/hive/internal/ingest"
 	"github.com/camhive/hive/internal/update"
 	"github.com/camhive/hive/internal/version"
 )
@@ -54,6 +56,9 @@ func reportHive(ctx context.Context, w, stderr io.Writer, self version.Info, pat
 	if nr := h.NotRecording; nr != nil { // #172
 		fmt.Fprintf(w, "NOT RECORDING since %s: %s (%s)\n", nr.Since.Local().Format("2006-01-02 15:04 -07:00"), nr.Reason, nr.Detail)
 	}
+	if e := h.Engine; e != nil {
+		printEngine(w, *e)
+	}
 	if u := h.Updates; u != nil {
 		printUpdates(w, *u)
 	}
@@ -78,10 +83,21 @@ func lanLines(addrs []string, tlsListen string) []string {
 	return out
 }
 
+// sourceRepo is the repository of this module: the export (ADR-0014) renames the
+// module, so a release names the public one, and a build from the development
+// repository names that and no public commit that does not exist.
+const sourceRepo = "https://github.com/camhive/hive"
+
+// howToCheck says how to build a release again and compare.
+const howToCheck = "https://github.com/camhive/hive/blob/main/BUILD.md"
+
 // reportVersion prints this binary's version, which may be older than
 // what runs, and the running hive's when one answers.
 func reportVersion(ctx context.Context, w, stderr io.Writer, self version.Info, paths hiveconfig.Paths) {
 	fmt.Fprintln(w, "camhive-hive", self, "(this binary)")
+	if self.Commit != "" { // of GoReleaser; a local build knows none
+		fmt.Fprintf(w, "built from: %s/commit/%s\nhow to check a release: %s\n", sourceRepo, self.Commit, howToCheck)
+	}
 	h, err := askHive(ctx, hiveAddr(paths, stderr))
 	if err != nil {
 		return
@@ -91,14 +107,89 @@ func reportVersion(ctx context.Context, w, stderr io.Writer, self version.Info, 
 }
 
 func printUpdates(w io.Writer, u hiveapp.UpdateReports) {
-	if l := u.Last; l != nil {
-		fmt.Fprintf(w, "last update: %s -> %s, %s %s\n", l.From, l.To, strings.TrimPrefix(l.Action, "update."), l.At.Local().Format("2006-01-02 15:04 -07:00"))
+	if u.Last != nil {
+		printLast(w, *u.Last)
+	}
+	if r := u.LastRestart; r != nil {
+		printRestart(w, *r)
+	}
+	if p := u.PutOff; p != nil {
+		why := map[string]string{"starting": "the hive has just started", "no_answer": "the hive does not answer hive-updater",
+			"held": "it kept standing still on this machine, and the running version has not shown yet that it does not"}[p.Reason]
+		why = cmp.Or(why, p.Reason) + "; next try by " + p.Until.Local().Format("15:04")
+		if p.Reason == "disk" { // true while the hive waits and after it: this is read from both
+			why = "the hive's data disk was missing; it is tried again when the disk is back, and installed without comparing cameras if it stays away for a day"
+		}
+		fmt.Fprintf(w, "update to %s put off: %s\n", p.Version, why)
 	}
 	if u.Available != "" {
 		fmt.Fprintln(w, "update on offer:", u.Available)
 	}
 	if u.NeedsPackage != "" {
 		fmt.Fprintln(w, "needs a package install:", u.NeedsPackage)
+	}
+}
+
+// printEngine says that the video engine hung or took no camera, or does so now (#290,
+// #294).
+func printEngine(w io.Writer, e hiveapp.EngineHangs) {
+	if e.Silent > 0 {
+		fmt.Fprintf(w, "the video engine has %s for %s\n", engineTrouble(e.Why), time.Duration(e.Silent)*time.Second)
+	}
+	often := ""
+	if e.Restarts > 1 {
+		often = fmt.Sprintf("; %d times in the last hour", e.Restarts)
+	}
+	fmt.Fprintf(w, "video engine restarted by the hive %s: it had %s for %s%s\n",
+		e.Last.At.Local().Format("2006-01-02 15:04 -07:00"), engineTrouble(e.Last.Why), time.Duration(e.Last.Silent)*time.Second, often)
+}
+
+func engineTrouble(why ingest.Trouble) string {
+	if why == ingest.NoCamera {
+		return "taken no camera"
+	}
+	return "not answered"
+}
+
+// printLast says what the last update came to.
+func printLast(w io.Writer, l hiveapp.LastUpdate) {
+	fmt.Fprintf(w, "last update: %s -> %s, %s %s\n", l.From, l.To, strings.ReplaceAll(strings.TrimPrefix(l.Action, "update."), "not_rolled_back", "does not run well and stays"), l.At.Local().Format("2006-01-02 15:04 -07:00"))
+	if l.Reason != "" {
+		fmt.Fprintf(w, "not rolled back to %s: %s\n", l.From, notBack(l.Reason))
+	}
+	if l.NotCompared != "" {
+		why := map[string]string{"crashing": " kept stopping", "no_answer": " did not answer hive-updater", "waits_for_disk": " waited for its data disk for a day"}[l.NotCompared]
+		fmt.Fprintf(w, "cameras not compared (%s%s): check that they record\n", l.From, cmp.Or(why, ": "+l.NotCompared))
+	}
+	for _, c := range l.Cameras {
+		why := cmp.Or(c.Reason, "no reason given")
+		if c.SameRule {
+			why += "; " + l.From + " has the same rule"
+		}
+		fmt.Fprintf(w, "not recording with %s: %s (%s)\n", l.To, c.Camera, why)
+	}
+}
+
+// notBack says why a version that does not run well was not taken back.
+func notBack(reason string) string {
+	const restarted = "; this version keeps standing still, hive-updater restarts it, and a newer version will replace it"
+	return cmp.Or(map[string]string{
+		"crashing":    "that version kept stopping" + restarted,
+		"no_answer":   "that version did not answer hive-updater" + restarted,
+		"not_written": "hive-updater cannot write to its directory; it tries again every half minute, check the disk",
+		"no_version":  "that version is not stored any more; a newer version will replace this one",
+	}[reason], reason)
+}
+
+// printRestart says that hive-updater ended a hive that stood still (#283).
+func printRestart(w io.Writer, r hiveapp.WatchdogRestart) {
+	why := "the hive had not answered for "
+	if r.Part != "" {
+		why = "a part of the hive (" + r.Part + ") stood still for "
+	}
+	fmt.Fprintf(w, "restarted by hive-updater %s: %s%s\n", r.At.Local().Format("2006-01-02 15:04 -07:00"), why, time.Duration(r.Seconds)*time.Second)
+	if r.GaveUp {
+		fmt.Fprintln(w, "hive-updater stopped restarting it for a while: it had hung again after three restarts in an hour")
 	}
 }
 

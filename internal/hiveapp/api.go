@@ -20,8 +20,13 @@ import (
 	"github.com/camhive/hive/internal/domain/camera"
 	"github.com/camhive/hive/internal/entitlements"
 	"github.com/camhive/hive/internal/export"
+	"github.com/camhive/hive/internal/health"
+	"github.com/camhive/hive/internal/ingest"
+	"github.com/camhive/hive/internal/pull"
+	"github.com/camhive/hive/internal/pulse"
 	"github.com/camhive/hive/internal/recording"
 	"github.com/camhive/hive/internal/store"
+	"github.com/camhive/hive/internal/update"
 	"github.com/camhive/hive/internal/video"
 )
 
@@ -88,6 +93,12 @@ type Deps struct {
 	Motion CalmReader
 	// Recording is the recording watchdog's verdict (#172); nil: recording.
 	Recording func() recording.State
+	// Pulse says whether the parts that keep the hive recording still move
+	// (#283); nil: nothing stands still.
+	Pulse func() pulse.State
+	// EngineHangs says how often the video engine stopped answering, and whether it
+	// does not now (#290); it must wait for nothing. Nil: never.
+	EngineHangs func() ingest.Hangs
 	// Capabilities is what the hive can do now (ADR-0022), as the heartbeat
 	// says it; nil: what every hive of this build can do.
 	Capabilities func() []string
@@ -129,6 +140,7 @@ func NewAPI(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", landing)
 	mux.HandleFunc("GET /healthz", api.health)
+	mux.HandleFunc("GET /livez", api.live)
 	mux.Handle("GET /v0/hive", api.auth(api.getHive))
 	mux.Handle("GET /v0/hive/updates", api.auth(api.getUpdates))
 	mux.Handle("PUT /v0/hive/updates", api.auth(api.setUpdates))
@@ -618,16 +630,21 @@ func (a *api) internal(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, "internal", "internal error")
 }
 
-// Health is GET /healthz. Recording and Updates go only to programs on
+// Health is GET /healthz. Recording, Cameras and Updates go only to programs on
 // this machine (localTool), never to web pages there: hive-updater checks
 // an update with them (ADR-0018), and `hive status` reports the running
 // hive, which may be newer than the package's binary (#109).
 type Health struct {
-	Status       string         `json:"status"`
-	Version      string         `json:"version"`
-	Recording    *int           `json:"recording,omitempty"`
-	NotRecording *NotRecording  `json:"not_recording,omitempty"`
-	Updates      *UpdateReports `json:"updates,omitempty"`
+	Status    string `json:"status"`
+	Version   string `json:"version"`
+	Recording *int   `json:"recording,omitempty"`
+	// Cameras are the enabled ones, also when there are none; absent without
+	// a video engine and with more than update.MaxCameras.
+	Cameras      []update.Camera `json:"cameras,omitzero"`
+	RefusalRules []string        `json:"refusal_rules,omitzero"` // by name: those of this version, beside Cameras
+	NotRecording *NotRecording   `json:"not_recording,omitempty"`
+	Engine       *EngineHangs    `json:"engine,omitempty"`
+	Updates      *UpdateReports  `json:"updates,omitempty"`
 }
 
 // NotRecording says since when and why the hive does not record (#172).
@@ -655,30 +672,119 @@ func (a *api) notRecording(detail bool) *NotRecording {
 	return nr
 }
 
-// health answers liveness and version; to a local tool also how many
-// cameras record, whether the hive records at all and what the updater
+// health answers liveness and version; to a local tool also which cameras
+// record, whether the hive records at all and what the updater
 // reported. Not recording leaves the status ok: hive-updater must not
 // roll an update back because a disk vanished.
 func (a *api) health(w http.ResponseWriter, r *http.Request) {
 	out := Health{Status: "ok", Version: a.d.Version}
 	if localTool(r) {
-		out.Recording, out.NotRecording, out.Updates = a.recording(), a.notRecording(true), a.healthUpdates(r)
+		if a.d.Health != nil {
+			cams := updaterCameras(a.d.Health.All())
+			out.Recording = new(recordingNow(cams))
+			if len(cams) <= update.MaxCameras {
+				out.Cameras, out.RefusalRules = cams, pull.Rules()
+			}
+		}
+		out.NotRecording, out.Engine, out.Updates = a.notRecording(true), a.engineHangs(), a.healthUpdates(r)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// recording counts the cameras recording now; nil without a video engine.
-func (a *api) recording() *int {
-	if a.d.Health == nil {
+// EngineHangs is what the hive did about a video engine that stopped answering (#290) or
+// taking cameras (#294; ADR-0002, amendments of 2026-12-27).
+type EngineHangs struct {
+	Restarts int            `json:"restarts"`           // for that, in the last hour
+	Last     EngineRestart  `json:"last_restart"`       // since the hive started
+	Silent   int            `json:"silent_s,omitempty"` // seconds that the engine that runs has been so; 0: it works
+	Why      ingest.Trouble `json:"why,omitempty"`      // how, with silent_s
+}
+
+// EngineRestart is one of them.
+type EngineRestart struct {
+	At     time.Time      `json:"at"`
+	Why    ingest.Trouble `json:"why"`
+	Silent int            `json:"silent_s"` // seconds it had been so then
+}
+
+// engineHangs is nil for an engine that was never in such trouble since the hive started.
+func (a *api) engineHangs() *EngineHangs {
+	if a.d.EngineHangs == nil {
 		return nil
 	}
+	h, now := a.d.EngineHangs(), time.Now()
+	if len(h.Restarts) == 0 {
+		return nil // the first time it is restarted
+	}
+	last := h.Restarts[len(h.Restarts)-1]
+	out := &EngineHangs{Restarts: h.Within(now), Last: EngineRestart{At: last.At.UTC(), Why: last.Why, Silent: int(last.Silent.Seconds())}}
+	if !h.Silent.IsZero() {
+		out.Silent, out.Why = int(now.Sub(h.Silent).Seconds()), h.Why
+	}
+	return out
+}
+
+// pulseAnswer is GET /livez. hive-updater reads the Pulse. The engine is for whoever
+// looks: the hive restarts that itself, so it moves, and starting the hive again would
+// do no more.
+type pulseAnswer struct {
+	update.Pulse
+	Engine *EngineHangs `json:"engine,omitempty"`
+}
+
+// live answers hive-updater whether the hive's parts still move (ADR-0018,
+// amendment 2026-12-27). It must wait for nothing that can hang. Others get
+// what a path that does not exist gets.
+func (a *api) live(w http.ResponseWriter, r *http.Request) {
+	if !localTool(r) {
+		writeError(w, http.StatusNotFound, "not_found", "no such path")
+		return
+	}
+	var s pulse.State
+	if a.d.Pulse != nil {
+		s = a.d.Pulse()
+	}
+	writeJSON(w, http.StatusOK, pulseAnswer{update.Pulse{Stalled: s.Stalled, Seconds: int(s.For.Seconds()), Busy: s.Busy}, a.engineHangs()})
+}
+
+// updaterCameras are the enabled cameras as hive-updater judges an update by
+// them (ADR-0018, amendment 2026-12-26).
+func updaterCameras(all []health.CameraHealth) []update.Camera {
+	out := make([]update.Camera, 0, len(all))
+	for _, c := range all {
+		if c.Enabled {
+			out = append(out, updaterCamera(c))
+		}
+	}
+	return out
+}
+
+func updaterCamera(c health.CameraHealth) update.Camera {
+	out := update.Camera{ID: c.Camera, State: update.CameraOffline}
+	why := c.Streams[string(camera.Main)].NotConnected
+	switch {
+	case c.Online:
+		out.State = update.CameraRecording
+	case why == nil: // not tried yet
+	default:
+		out.Reason = string(why.Reason)
+		if out.Rule = why.Reason.Rule(); out.Rule != "" {
+			out.State = update.CameraRefused
+		}
+	}
+	return out
+}
+
+// recordingNow counts the cameras recording: all that hive-updater up to
+// v0.1.13 reads.
+func recordingNow(cams []update.Camera) int {
 	n := 0
-	for _, c := range a.d.Health.All() {
-		if c.Enabled && c.Online {
+	for _, c := range cams {
+		if c.State == update.CameraRecording {
 			n++
 		}
 	}
-	return &n
+	return n
 }
 
 // healthUpdates is what the updater reported; nil when it cannot be read
@@ -700,9 +806,20 @@ func (a *api) healthUpdates(r *http.Request) *UpdateReports {
 
 // localTool: a request from a program on this machine (hive-updater, the
 // hive CLI), not from a web page there: a browser on the hive's machine is
-// loopback too, and sends Origin on every cross-origin request.
+// loopback too, and sends Origin on every cross-origin request. Where a page
+// has its own name point to this machine (DNS rebinding) the request is of its own
+// origin, but the name is in Host: programs ask by the address.
 func localTool(r *http.Request) bool {
-	return fromLoopback(r) && r.Header.Get("Origin") == ""
+	return fromLoopback(r) && r.Header.Get("Origin") == "" && loopbackName(r.Host)
+}
+
+// loopbackName: the host of a Host header is this machine, by address or as localhost.
+func loopbackName(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()
 }
 
 // fromLoopback: a request from this machine that did not come through the relay.

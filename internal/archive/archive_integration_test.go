@@ -87,6 +87,10 @@ func TestReconcileAgainstRealRecordings(t *testing.T) {
 	if rep.Added < 3 {
 		t.Fatalf("reconcile = %+v", rep)
 	}
+	time.Sleep(6 * time.Second) // the closed ones are seen unchanged while the engine writes on
+	if _, err := idx.Reconcile(ctx, root); err != nil {
+		t.Fatal(err)
+	}
 	ours, _ := idx.Range(ctx, "cam_idx", "main", time.Time{}, time.Now().Add(time.Hour))
 	if len(ours) < 3 {
 		t.Fatalf("index has %d segments", len(ours))

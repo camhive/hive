@@ -1,6 +1,7 @@
 package update
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,17 +29,39 @@ const manifest = "MANIFEST.json"
 
 // Versions is the updater's store under the data directory:
 // versions/<version>/ holds a bundle, `current` names the one to run and
-// state.json remembers the previous one and the versions that failed.
-// Every change is a rename, so a crash leaves the old or the new state.
-type Versions struct{ dir string }
+// update-state.json remembers the previous one and the versions that failed.
+// Every change is one rename, also of both files (stateFile), so a crash leaves
+// the old or the new state.
+type Versions struct {
+	dir   string
+	write func(path string, data []byte) error // writeAtomic; tests put a failing disk in its place
+}
 
 type versionsState struct {
 	Previous string   `json:"previous,omitempty"`
 	Failed   []string `json:"failed,omitempty"`
+	// A version that hung here after its health check (ADR-0018, amendment
+	// 2026-12-27, point 7): Held until the version before has shown whether it
+	// hangs too, Cleared each time that it did.
+	Held    string   `json:"held,omitempty"`
+	Cleared []string `json:"cleared,omitempty"`
+}
+
+// stateFile is update-state.json. What is remembered changes at the same moment as
+// the version that runs (ADR-0018, amendment 2026-12-28): Next is written first, and
+// holds from when `current` names its version.
+type stateFile struct {
+	versionsState
+	Next *nextState `json:"next,omitempty"`
+}
+
+type nextState struct {
+	Version string `json:"version"`
+	versionsState
 }
 
 // OpenVersions uses dir (the Hive's data directory) for the store.
-func OpenVersions(dir string) *Versions { return &Versions{dir: dir} }
+func OpenVersions(dir string) *Versions { return &Versions{dir: dir, write: writeAtomic} }
 
 func (s *Versions) root() string          { return filepath.Join(s.dir, "versions") }
 func (s *Versions) path(v Version) string { return filepath.Join(s.root(), v.String()) }
@@ -204,27 +227,129 @@ func (s *Versions) Switch(v Version) error {
 	if cur, err := s.Current(); err == nil && cur.Compare(v) != 0 {
 		st.Previous = cur.String()
 	}
-	if err := writeAtomic(filepath.Join(s.dir, "current"), []byte(v.String()+"\n")); err != nil {
+	st.Held = "" // the version that was to be compared with it no longer runs
+	return s.point(v, st)
+}
+
+// point makes v the current version, and st what is remembered of it, at one moment:
+// when `current` is renamed. What fails before that has changed nothing.
+func (s *Versions) point(v Version, st versionsState) error {
+	if err := s.save(stateFile{s.state(), &nextState{v.String(), st}}); err != nil {
 		return err
 	}
-	return s.save(st)
+	if err := s.setCurrent(v); err != nil {
+		return err
+	}
+	// Only the form that older updaters read. Without it the file says the same.
+	_ = s.save(stateFile{versionsState: st})
+	return nil
+}
+
+// Unfinished is a going back from the version cur to prev, the one before, that was
+// remembered while `current` could not be written, or before the updater ended; back
+// does it. It is one only if Rollback or Hold of cur writes just that: whatever else
+// put it there, cur is not to be blamed for it.
+func (s *Versions) Unfinished() (cur, prev Version, back func() (Version, error), ok bool) {
+	f := s.file()
+	cur, cerr := s.Current()
+	prev, perr := ParseVersion(f.Previous)
+	if f.Next == nil || f.Next.Version != f.Previous || cerr != nil || perr != nil || cur.Compare(prev) == 0 || !s.Has(prev) {
+		return Version{}, Version{}, nil, false
+	}
+	switch c := cur.String(); {
+	case f.Next.equal(f.left(failedHere, c)):
+		return cur, prev, s.Rollback, true
+	case f.Next.equal(f.left(heldHere, c)):
+		return cur, prev, s.Hold, true
+	}
+	return Version{}, Version{}, nil, false
+}
+
+// Settle removes what is left of a change that was begun and not done, or done but
+// for its last write. For the first it says which version was to run.
+func (s *Versions) Settle() (begun string, dropped bool, err error) {
+	f := s.file()
+	if f.Next == nil {
+		return "", false, nil
+	}
+	cur, err := s.Current()
+	done := err == nil && cur.String() == f.Next.Version
+	return f.Next.Version, !done, s.save(stateFile{versionsState: s.state()})
 }
 
 // Rollback marks the current version failed and goes back to the previous one.
 func (s *Versions) Rollback() (Version, error) {
+	return s.back(failedHere)
+}
+
+// Hold goes back to the previous version and leaves open whether the current one
+// failed, until Judge.
+func (s *Versions) Hold() (Version, error) {
+	return s.back(heldHere)
+}
+
+// Judge ends that: the version held failed, or is cleared.
+func (s *Versions) Judge(failed bool) error {
+	st := s.state()
+	if failed {
+		st.fail(st.Held)
+	} else {
+		st.Cleared = append(st.Cleared, st.Held)
+	}
+	st.Held = ""
+	return s.save(stateFile{versionsState: st})
+}
+
+// Held is the version that Judge is still to decide on.
+func (s *Versions) Held() (Version, bool) {
+	v, err := ParseVersion(s.state().Held)
+	return v, err == nil
+}
+
+// Cleared is how often v hung here as the version before it did.
+func (s *Versions) Cleared(v Version) (times int) {
+	for _, c := range s.state().Cleared {
+		if c == v.String() {
+			times++
+		}
+	}
+	return times
+}
+
+func (st *versionsState) fail(v string) {
+	if !slices.Contains(st.Failed, v) {
+		st.Failed = append(st.Failed, v)
+	}
+}
+
+// mark is what a going back remembers of the version it leaves.
+type mark func(st *versionsState, left string)
+
+func failedHere(st *versionsState, left string) { st.fail(left) }
+func heldHere(st *versionsState, left string)   { st.Held = left }
+
+// left is what is remembered after a going back from cur.
+func (st versionsState) left(as mark, cur string) versionsState {
+	as(&st, cur)
+	st.Previous = ""
+	return st
+}
+
+func (st versionsState) equal(o versionsState) bool {
+	return st.Previous == o.Previous && st.Held == o.Held && slices.Equal(st.Failed, o.Failed) && slices.Equal(st.Cleared, o.Cleared)
+}
+
+func (s *Versions) back(as mark) (Version, error) {
 	st := s.state()
 	prev, err := ParseVersion(st.Previous)
 	if st.Previous == "" || err != nil || !s.Has(prev) {
 		return Version{}, ErrNoVersion
 	}
-	if cur, err := s.Current(); err == nil && !slices.Contains(st.Failed, cur.String()) {
-		st.Failed = append(st.Failed, cur.String())
-	}
-	if err := writeAtomic(filepath.Join(s.dir, "current"), []byte(prev.String()+"\n")); err != nil {
-		return Version{}, err
+	if cur, err := s.Current(); err == nil {
+		st = st.left(as, cur.String())
 	}
 	st.Previous = ""
-	return prev, s.save(st)
+	return prev, s.point(prev, st)
 }
 
 // Failed lists the versions that rolled back here.
@@ -259,30 +384,74 @@ func (s *Versions) Prune() error {
 	return nil
 }
 
-func (s *Versions) state() versionsState {
-	var st versionsState
+func (s *Versions) file() stateFile {
+	var f stateFile
 	if raw, err := os.ReadFile(filepath.Join(s.dir, "update-state.json")); err == nil {
-		_ = json.Unmarshal(raw, &st)
+		_ = json.Unmarshal(raw, &f)
 	}
-	return st
+	return f
 }
 
-func (s *Versions) save(st versionsState) error {
-	raw, err := json.Marshal(st)
+// state is what is remembered beside the version that runs.
+func (s *Versions) state() versionsState {
+	f := s.file()
+	if f.Next != nil {
+		if cur, err := s.Current(); err == nil && cur.String() == f.Next.Version {
+			return f.Next.versionsState
+		}
+	}
+	return f.versionsState
+}
+
+func (s *Versions) setCurrent(v Version) error {
+	return s.write(filepath.Join(s.dir, "current"), []byte(v.String()+"\n"))
+}
+
+func (s *Versions) save(f stateFile) error {
+	raw, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(s.dir, "update-state.json"), raw)
+	path := filepath.Join(s.dir, "update-state.json")
+	if was, err := os.ReadFile(path); err == nil && bytes.Equal(was, raw) { //nolint:gosec // the updater's own file
+		return nil // a going back that is tried twice a minute must not wear out an SD card
+	}
+	return s.write(path, raw)
 }
 
-// writeAtomic replaces a file by renaming a complete temporary copy over it.
+// writeAtomic replaces a file by renaming a complete temporary copy over it. The
+// copy is on the disk before that, and the renames of two calls get there in their
+// order: a power cut leaves the old file or the new one, and never only the later
+// call's. The rename is the last step that can fail.
 func writeAtomic(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := writeSynced(tmp, data); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	syncDir(dir)
+	return nil
+}
+
+func writeSynced(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // a file of the updater's private store
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	return errors.Join(err, f.Sync(), f.Close())
+}
+
+// syncDir makes a rename in dir durable where the platform can. On Windows the Sync of
+// a directory fails, which is ignored: there the rename is as durable as NTFS makes it.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil { //nolint:gosec // the updater's own directory
+		_ = errors.Join(d.Sync(), d.Close())
+	}
 }

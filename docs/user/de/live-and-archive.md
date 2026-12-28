@@ -80,7 +80,18 @@ wenn mit **Aufnahmen** geöffnet), und die Zeitleiste darunter zeigt heute.
    rote Linie quer über die Leiste, wo es begann (es betrifft den ganzen Hive,
    deshalb zeigt es jede Kamera), Statuswechsel der Kamera (online/offline)
    als kleine graue Marken, eine Welle *Aktivität* (wie stark sich das Bild
-   verändert hat; ein Hinweis, keine Bewegungserkennung) und bei Kameras, die
+   verändert, verglichen mit dem ruhenden Bild derselben Kamera um diese Zeit:
+   ganz unten, solange sich nichts bewegt, bei Tag und bei Nacht, ganz oben in
+   der lebhaftesten Viertelstunde des Tages; ein Hinweis, keine
+   Bewegungserkennung. Was sich den ganzen Tag ohne Pause bewegt, etwa eine
+   befahrene Straße, gilt als ruhendes Bild und bleibt niedrig; Bewegung bis zu
+   anderthalb Stunden wird ganz gezeigt. Die letzten Minuten von heute sind
+   vorläufig: Das Umschalten auf Infrarot erscheint bis zu 16 Minuten lang als
+   Block, und eine längere Bewegung kann absinken, solange sie andauert, und
+   erreicht ihre Höhe wieder, nachdem sie pausiert hat; einige Minuten nach
+   ihrem Ende kann kleiner werden, was an diesem Tag früher gezeichnet wurde.
+   Ein Sonnenfleck oder eine Lampe, die eine Viertelstunde bis einige Stunden
+   bleiben, sehen wie Bewegung aus) und bei Kameras, die
    Ton aufnehmen, eine Linie *Lautstärke*, sowie den Abspielkopf; die Zeit,
    die er anzeigt, mit Sekunden, steht über der Leiste und folgt der
    Wiedergabe. Fahren Sie mit der Maus darüber, um die Zeit unter dem Zeiger
@@ -93,13 +104,19 @@ wenn mit **Aufnahmen** geöffnet), und die Zeitleiste darunter zeigt heute.
    springen eine Minute, mit Umschalt zehn Minuten.
 4. Ein Klick in eine Lücke springt zum nächsten aufgezeichneten Moment; folgt
    nichts mehr, meldet die Seite das.
-5. **Ereignisse (n)** unter der Zeitleiste listet die Ereignisse des Tages,
-   das Neueste zuerst: Bewegung mit ihrer Dauer, Speicher knapp und
-   Statuswechsel der Kamera. Klicken Sie auf eines, um die Aufnahme ab diesem
-   Moment abzuspielen. Bewegung, die noch andauert, ist mit *läuft noch*
-   markiert. Bei einem Hive, der
-   [Personen erkennt](person-detection.md#was-die-app-zeigt), hat Bewegung mit
-   einer Person eine Markierung und ein Bild, und *Personen* zeigt nur diese.
+5. **Personen (n)** erscheint direkt unter der Zeitleiste, über den Tagen, wenn
+   der Hive an diesem Tag
+   [Personen erkannt hat](person-detection.md#was-die-app-zeigt): ihre Bilder,
+   die neuesten zuerst. Ein Klick darauf spielt die Aufnahme ab dem Moment kurz
+   bevor die Person zuerst zu sehen war.
+6. **Ereignisse (n)** listet alles, was an dem Tag geschah, die neuesten
+   zuerst: Bewegung mit ihrer Dauer, Personen, knappen Speicher und
+   Statuswechsel der Kamera. Ein Klick darauf spielt die Aufnahme ab diesem
+   Moment. Hat eine Stunde mehr als eine Bewegung ohne Person, stehen sie in
+   einer Zeile, mit ihrer Zahl und ihrer Dauer zusammen; ein Klick darauf öffnet
+   die einzelnen Bewegungen. Bewegung, die noch andauert, trägt *läuft noch* und
+   hat eine eigene Zeile. Bei einem Hive, der Personen erkennt, zeigt *Personen*
+   nur diese.
 
 ### Bewegung
 
@@ -128,7 +145,9 @@ Quellen, gewählt pro Kamera:
   (VBR).
 
 Kurze Pausen (unter 10 Sekunden) zählen als eine Bewegung, und eine Bewegung
-dauert höchstens 30 Minuten; die Ereignisliste zeigt, wie jede erkannt wurde.
+dauert höchstens 30 Minuten. Die Ereignisliste sagt, wie sie erkannt wurden:
+einmal über der Liste, wenn es den ganzen Tag auf dieselbe Weise war, sonst bei
+jeder Bewegung.
 
 Die Wiedergabe streamt fragmentiertes MP4 direkt vom Hive und startet im
 lokalen Netz innerhalb von ein bis zwei Sekunden. Über das Relay hängt sie von
@@ -221,19 +240,26 @@ die Cloud.
   Zeitraum, die Anzahl der Dateien und ihre Größe. Aufnahmen sind Dateien von
   wenigen Minuten (`segment_minutes`); eine Datei, die den gewählten Zeitraum
   berührt, wird ganz gelöscht, der Zeitraum kann also etwas größer sein als
-  gewählt, nie kleiner. Beide Streams (Haupt- und Substream) gehen immer
+  gewählt, nie kleiner. Eine Datei endet einen Moment, nachdem die nächste
+  beginnt: Fängt Ihr Zeitraum genau dort an, wo eine Datei beginnt, wird auch die
+  ganze Datei davor gelöscht, und die Vorschau zeigt das. Beide Streams (Haupt- und Substream) gehen immer
   zusammen.
 - **Endgültig löschen** löscht sofort und gibt den Platz frei. Es gibt keinen
   Papierkorb und kein Rückgängig. Bevor *Alles* gelöscht wird, müssen Sie den
   Namen der Kamera (eine Kamera) oder des Hives eintippen.
 - Die Datei, die gerade aufgezeichnet wird, wird innerhalb weniger Minuten
   gelöscht, sobald der Hive sie schließt; Vorschau und Ergebnis sagen, wie
-  viele das sind. Wird gerade noch ein Export dieser Aufnahmen erstellt,
-  lehnt der Hive ab, bis er fertig ist.
+  viele das sind. In den ersten Minuten nach einem Start des Hives zählt auch die
+  letzte Datei einer ausgeschalteten Kamera dazu; sie wird etwas später
+  gelöscht. Sind sie weg, steht unter *Aktivität* des Hives *Rest einer
+  Löschung entfernt*. Auch eine Datei, die sich nicht sofort entfernen lässt,
+  zählt dazu, und der Hive versucht es weiter. Nach etwa 70 Minuten gibt er auf,
+  früher, wenn er oft neu gestartet wird, und dort steht *Rest einer Löschung ließ
+  sich nicht entfernen*: Löschen Sie den Zeitraum dann noch einmal. Wird gerade noch ein
+  Export dieser Aufnahmen erstellt, lehnt der Hive ab, bis er fertig ist.
 - Jede Löschung wird im eigenen Aktionsprotokoll des Hives festgehalten (wer,
   welche Kameras, welcher Zeitraum, wie viel), das sich nicht löschen lässt.
-  Die App zeigt dieses Protokoll noch nicht; der Besitzer kann es über die API
-  des Hives lesen (`GET /v0/actions`).
+  Der Besitzer liest es unter *Aktivität* des Hives.
 
 ## Verschlüsselte Aufnahmen
 
@@ -252,10 +278,18 @@ braucht es Hive-Version 0.1.7 oder neuer).
   **Verschlüsselung einschalten**. Die App bittet Sie dann, sofort
   **Schlüsseldatei herunterladen** zu wählen, und ist erst danach fertig;
   bewahren Sie die Datei getrennt vom Hive auf (ein USB-Stick, Ihr Passwort-Manager). Die Schlüsseldatei allein nützt einem Dieb
-  nichts. Ab dann wird jede Aufnahme wenige Sekunden nach dem Schließen ihrer
-  Datei verschlüsselt (Dateien sind 2 Minuten lang, solange die
-  Verschlüsselung an ist), und im Hintergrund auch die Aufnahmen und Exporte,
+  nichts. Ab dann wird jede Aufnahme innerhalb von etwa 20 Sekunden
+  verschlüsselt, nachdem die nächste begonnen hat (Dateien sind 2 Minuten lang,
+  solange die Verschlüsselung an ist; die letzte Datei, bevor eine Kamera oder
+  der Hive ausging, folgt gut 2 Minuten danach oder nach dem nächsten Start des
+  Hives), und im Hintergrund auch die Aufnahmen und Exporte,
   die schon auf der Festplatte liegen.
+- **Wenn die Uhr des Computers zurückgestellt wurde.** Hives bis v0.1.13 mit
+  eingeschalteter Verschlüsselung verloren von da an den größten Teil jeder
+  Aufnahme, bis die Uhr die Zeit überschritten hatte, die sie vorher anzeigte:
+  Nur die ersten Sekunden jeder 2-Minuten-Datei blieben erhalten. Neuere
+  Versionen behalten alles. Was verloren ist, lässt sich nicht zurückholen; die
+  kurzen Aufnahmen, die übrig sind, spielen wie sonst auch.
 - **Nach jedem Neustart** des Hives (ein Update, ein Stromausfall) ist das
   Archiv **gesperrt**. Der Hive nimmt wie immer auf und das Livebild läuft, und
   die Zeitleiste zeigt weiter, wann es Aufnahmen gibt, aber Wiedergabe, Ton und

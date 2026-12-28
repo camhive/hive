@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -129,10 +130,15 @@ func (h *encHive) newestBefore(n int) time.Time {
 	return seg.Start
 }
 
+// seal is two passes of the sealer: a segment is sealed once it was seen
+// unchanged for 5 seconds.
 func (h *encHive) seal() {
 	h.t.Helper()
-	if _, err := h.idx.Seal(h.ctx, h.root, h.vault.Recipient(), time.Now()); err != nil {
-		h.t.Fatal(err)
+	for range 2 {
+		if _, err := h.idx.Seal(h.ctx, h.root, h.vault.Recipient()); err != nil {
+			h.t.Fatal(err)
+		}
+		time.Sleep(5500 * time.Millisecond)
 	}
 	if _, err := h.idx.Reconcile(h.ctx, h.root); err != nil {
 		h.t.Fatal(err)
@@ -172,14 +178,20 @@ func TestTheEncryptedArchiveAcrossARestartWithoutTheOwner(t *testing.T) {
 	// The power goes: the engine dies mid-segment, the key with the
 	// process. The hive starts again without the owner.
 	_ = h.eng.Stop()
+	firstRun := h.files()
 	h.start(h.ports[5], h.ports[6])
 	if h.vault.State() != archivekey.Locked {
 		t.Fatalf("after the restart: %s, want locked", h.vault.State())
 	}
 	h.seal() // reconciliation: the first run's last segment, cut off, is sealed too
 	files := h.files()
-	if plain := len(files) - countSealed(files); plain != 1 {
-		t.Fatalf("after reconciling: %v; want only the segment being written in clear", files)
+	for _, name := range firstRun {
+		if !slices.Contains(files, strings.TrimSuffix(name, archive.SealedExt)+archive.SealedExt) {
+			t.Fatalf("after reconciling: %v; want %s of the first run sealed", files, name)
+		}
+	}
+	if len(files) == countSealed(files) {
+		t.Fatalf("after reconciling: %v; want the segment being written in clear", files)
 	}
 
 	if _, err := h.span(h.runStart[0]); !errors.Is(err, archive.ErrLocked) {

@@ -134,6 +134,26 @@ func TestPlaybackIsProxiedWithScopeCheck(t *testing.T) {
 	}
 }
 
+// exportEnded waits until the export that created answers has ended, done or
+// failed, and returns the job. A test waits for every export it starts: until
+// then the job writes into the test's directories.
+func (f *apiFixture) exportEnded(t *testing.T, token string, created apiResp) apiResp {
+	t.Helper()
+	id, _ := created.Body["id"].(string)
+	if created.Status != 202 || id == "" {
+		t.Fatalf("create export: %d %v", created.Status, created.Body)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		r := f.do(t, "GET", "/v0/exports/"+id, token, nil)
+		if s := r.Body["status"]; s == "done" || s == "failed" {
+			return r
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("export never ended: %d %v", r.Status, r.Body)
+		}
+	}
+}
+
 func TestExportRequiresOperatorAndProducesADownload(t *testing.T) {
 	f, _, cam := newArchiveAPI(t)
 	viewer := f.token(t, auth.RoleViewer, string(cam.ID))
@@ -148,18 +168,8 @@ func TestExportRequiresOperatorAndProducesADownload(t *testing.T) {
 	}
 	id := r.Body["id"].(string)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		r = f.do(t, "GET", "/v0/exports/"+id, operator, nil)
-		if r.Body["status"] == "done" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("export never finished: %v", r.Body)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if r.Body["file_name"] == nil || r.Body["bytes"].(float64) < 100 {
+	r = f.exportEnded(t, operator, r)
+	if r.Body["status"] != "done" || r.Body["file_name"] == nil || r.Body["bytes"].(float64) < 100 {
 		t.Fatalf("done job = %v", r.Body)
 	}
 	req, _ := http.NewRequestWithContext(context.Background(), "GET", f.srv.URL+"/v0/exports/"+id+"/file", nil)

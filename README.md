@@ -31,9 +31,9 @@ go test ./...
 ```
 
 Release archives and packages are built with GoReleaser
-(`goreleaser release --snapshot --clean`). Builds are reproducible: the same
-commit and toolchain give the same binary, so a release can be checked
-against this source.
+(`tools/goreleaser.sh release --snapshot --clean`). Releases after v0.1.13 are
+made to be built again on x86-64 Linux and compared with the published
+checksums; [BUILD.md](BUILD.md) says how, and what a match proves.
 
 The web app lives in `web/` (`pnpm install && pnpm -r build`). Its client for
 the cloud API is generated from a specification that is not published here;

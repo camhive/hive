@@ -69,6 +69,7 @@ type Options struct {
 	Online     func() int                      // cameras online now; nil: none
 	Engine     func() error                    // why no video engine runs, nil while one does; nil: not judged
 	OnChange   func(State)                     // the first check and every change between recording and not
+	Step       func()                          // every check that came to its end (#283)
 	Logger     *slog.Logger
 
 	// For tests.
@@ -116,6 +117,9 @@ func New(o Options) *Watchdog {
 			ok, err := diskhealth.IsMountPoint("/proc/self/mountinfo", mp)
 			return ok || err != nil // no mount table to read (not Linux): not judged
 		}
+	}
+	if o.Step == nil {
+		o.Step = func() {}
 	}
 	if o.OnChange == nil {
 		o.OnChange = func(State) {}
@@ -201,6 +205,7 @@ func (w *Watchdog) Check(ctx context.Context) State {
 	next := step(prev, first, reason, detail, now)
 	w.state, w.checked = next, true
 	w.mu.Unlock()
+	w.o.Step()
 
 	if first || next.Recording() != prev.Recording() {
 		w.log(next)

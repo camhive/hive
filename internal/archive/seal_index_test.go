@@ -53,9 +53,9 @@ func TestSealingSealsClosedSegmentsAndKeepsTheirRows(t *testing.T) {
 		putSegment(t, root, t0.Add(time.Duration(i)*2*time.Second), segmentBytes(t, nil, 2))
 	}
 	idx := NewIndex(openStore(t), WithOpener(keys.open))
-	now := time.Now()
+	watched(t, idx, root, segPath(root, t0.Add(4*time.Second)))
 
-	n, err := idx.Seal(context.Background(), root, keys.key.Recipient(), now)
+	n, err := sealTwice(context.Background(), idx, root, keys.key.Recipient())
 	if err != nil || n != 2 {
 		t.Fatalf("sealed %d, %v; want 2", n, err)
 	}
@@ -83,10 +83,11 @@ func TestSealingSealsTheLastSegmentOfAStoppedRecording(t *testing.T) {
 	root, key := t.TempDir(), newKey(t)
 	putSegment(t, root, t0, segmentBytes(t, nil, 2))
 	idx := NewIndex(openStore(t))
-	if n, _ := idx.Seal(context.Background(), root, key.Recipient(), time.Now()); n != 0 {
+	if n, _ := sealTwice(context.Background(), idx, root, key.Recipient()); n != 0 {
 		t.Fatalf("sealed %d segments still being written", n)
 	}
-	if n, err := idx.Seal(context.Background(), root, key.Recipient(), time.Now().Add(WritingWindow)); err != nil || n != 1 {
+	tick(idx, WritingWindow)
+	if n, err := sealTwice(context.Background(), idx, root, key.Recipient()); err != nil || n != 1 {
 		t.Fatalf("sealed %d, %v after the writing window; want 1", n, err)
 	}
 }
@@ -106,13 +107,14 @@ func TestSealingCleansUpAfterACrashAndIsIdempotent(t *testing.T) {
 	tmp := filepath.Join(filepath.Dir(first), "."+filepath.Base(segPath(root, t0.Add(2*time.Second)))+sealingExt)
 	writeFile(t, tmp, []byte("half a seal"))
 	idx := NewIndex(openStore(t))
+	watched(t, idx, root, segPath(root, t0.Add(4*time.Second)))
 
-	if _, err := idx.Seal(context.Background(), root, key.Recipient(), time.Now()); err != nil {
+	if _, err := sealTwice(context.Background(), idx, root, key.Recipient()); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{filepath.Base(first) + SealedExt, filepath.Base(segPath(root, t0.Add(2*time.Second))) + SealedExt, filepath.Base(segPath(root, t0.Add(4*time.Second)))}
 	assertFiles(t, filepath.Dir(first), want)
-	if n, err := idx.Seal(context.Background(), root, key.Recipient(), time.Now()); err != nil || n != 0 {
+	if n, err := sealTwice(context.Background(), idx, root, key.Recipient()); err != nil || n != 0 {
 		t.Fatalf("second pass sealed %d, %v", n, err)
 	}
 	assertFiles(t, filepath.Dir(first), want)
@@ -165,24 +167,6 @@ func TestASealedSegmentIsReadOnceUnlocked(t *testing.T) {
 	}
 }
 
-func TestStillWritingIsTheNewestFileModifiedRecently(t *testing.T) {
-	now := time.Now()
-	cases := []struct {
-		complete bool
-		modified time.Time
-		want     bool
-	}{
-		{false, now.Add(-time.Second), true},
-		{false, now.Add(-WritingWindow), false},
-		{true, now, false},
-	}
-	for _, c := range cases {
-		if got := StillWriting(Segment{Complete: c.complete}, c.modified, now); got != c.want {
-			t.Errorf("complete %v modified %v ago: %v, want %v", c.complete, now.Sub(c.modified), got, c.want)
-		}
-	}
-}
-
 // A segment that cannot be sealed (a permission, a full disk, a file the
 // engine still holds on Windows) is reported, and the pass goes on with
 // the others: one bad file must not leave everything newer in clear.
@@ -194,12 +178,14 @@ func TestOneSegmentThatCannotBeSealedDoesNotStopTheOthers(t *testing.T) {
 	for i := range 3 {
 		putSegment(t, root, t0.Add(time.Duration(i)*2*time.Second), segmentBytes(t, nil, 2))
 	}
+	idx := NewIndex(openStore(t))
+	watched(t, idx, root, segPath(root, t0.Add(4*time.Second)))
 	if err := os.Chmod(segPath(root, t0), 0o000); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(segPath(root, t0), 0o600) })
 
-	n, err := NewIndex(openStore(t)).Seal(context.Background(), root, key.Recipient(), time.Now())
+	n, err := sealTwice(context.Background(), idx, root, key.Recipient())
 
 	if err == nil || n != 1 {
 		t.Fatalf("sealed %d, %v; want the readable closed one and the failure reported", n, err)
@@ -218,7 +204,7 @@ func TestSealingStopsWithItsContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	n, err := NewIndex(openStore(t)).Seal(ctx, root, key.Recipient(), time.Now())
+	n, err := sealTwice(ctx, NewIndex(openStore(t)), root, key.Recipient())
 	if !errors.Is(err, context.Canceled) || n != 0 {
 		t.Fatalf("sealed %d, %v; want nothing and context.Canceled", n, err)
 	}

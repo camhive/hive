@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -140,9 +142,9 @@ func (c MediaMTXConfig) baseYAML(pub publisher) string {
 	if len(c.ICEServers) > 0 {
 		b.WriteString("webrtcICEServers2:\n")
 		for _, s := range c.ICEServers {
-			fmt.Fprintf(&b, "  - url: %s\n", s.URL)
+			fmt.Fprintf(&b, "  - url: %q\n", s.URL) // quoted: they come from the cloud
 			if s.Username != "" {
-				fmt.Fprintf(&b, "    username: %s\n    password: %s\n", s.Username, s.Password)
+				fmt.Fprintf(&b, "    username: %q\n    password: %q\n", s.Username, s.Password)
 			}
 		}
 	}
@@ -150,7 +152,7 @@ func (c MediaMTXConfig) baseYAML(pub publisher) string {
 	// The Hive reads the archive itself (ADR-0019 §6): no playback server.
 	b.WriteString("rtmp: no\nhls: no\nsrt: no\nmoq: no\nmetrics: no\npprof: no\nplayback: no\n")
 	writeAuth(&b, pub)
-	b.WriteString("paths: {}\n")
+	fmt.Fprintf(&b, "paths:\n  %s:\n    source: publisher\n    record: no\n", alive)
 	return b.String()
 }
 
@@ -166,6 +168,11 @@ func writeAuth(b *strings.Builder, pub publisher) {
 	fmt.Fprintf(b, "  - user: %q\n    pass: %q\n"+loopback+"    permissions:\n      - action: publish\n", pub.user, pub.pass)
 }
 
+// RecordPart is how much the engine puts in one fragment of a recording. The
+// archive refuses a fragment of more samples than archive.maxFragmentSamples
+// as damaged: raise that bound with it.
+const RecordPart = time.Second
+
 // pathConfig is the per-source MediaMTX path configuration: the Hive
 // publishes the camera stream (ADR-0015) and the engine records fMP4
 // segments under ArchiveDir. Deletion is disabled; retention belongs to the
@@ -180,7 +187,7 @@ func (c MediaMTXConfig) pathConfig() []byte {
 		"record":                true,
 		"recordPath":            recordPath,
 		"recordFormat":          "fmp4",
-		"recordPartDuration":    "1s",
+		"recordPartDuration":    RecordPart.String(),
 		"recordSegmentDuration": c.SegmentDuration.String(),
 		"recordDeleteAfter":     "0s",
 	})
@@ -256,6 +263,8 @@ type MediaMTX struct {
 	MediaMTXConfig
 	log    *slog.Logger
 	client *http.Client
+	// patient has no limit of its own: the one who asks sets it.
+	patient *http.Client
 
 	life sync.Mutex // one Start or Stop at a time; taken before mu
 	mu   sync.Mutex
@@ -263,8 +272,15 @@ type MediaMTX struct {
 	last *process  // the one started last, for Exited
 	pub  publisher // this start's loopback RTSP credentials
 
-	pullsMu sync.Mutex
-	pulls   map[string]*pullHandle // by path name
+	output *engineLog // of every start; nil before the first
+
+	changing sync.Mutex             // one change of the pulls at a time; taken before pullsMu, for a pull may take 10 s to end
+	pullsMu  sync.Mutex             // never held for long
+	pulls    map[string]*pullHandle // by path name
+	refused  map[string]refusal     // Sources that the engine did not add, by path name
+
+	askingMu sync.Mutex
+	asking   map[string]*asking // the questions about paths without an answer yet, by API path
 
 	frames   FrameSink     // nil: frames are not reported
 	leftover func(pid int) // hears of an ended leftover
@@ -284,14 +300,34 @@ type pullHandle struct {
 	src       Source
 	keyframes *pull.Ring                   // of an analysed Source; nil otherwise
 	failure   atomic.Pointer[pull.Failure] // of the last attempt; nil while video flows
+	uptake    atomic.Int32                 // Uptake, by the last attempt
 	inClear   atomic.Bool                  // how the camera took the login last
 	cancel    context.CancelFunc
 	done      chan struct{}
 }
 
+// refusal is a Source that the engine did not add.
+type refusal struct {
+	src Source
+	at  time.Time
+}
+
 func (h *pullHandle) stop() {
 	h.cancel()
 	<-h.done
+}
+
+// told notes what the pull tells: the Failure of an attempt, or nil once video flows.
+func (h *pullHandle) told(f *pull.Failure) {
+	h.failure.Store(f)
+	u := Untold
+	switch {
+	case f == nil:
+		u = Taken
+	case f.Unanswered:
+		u = Refused
+	}
+	h.uptake.Store(int32(u))
 }
 
 // Option customises a MediaMTX engine.
@@ -325,8 +361,8 @@ func NewMediaMTX(cfg MediaMTXConfig, opts ...Option) (*MediaMTX, error) {
 	} else if _, err := os.Stat(cfg.Binary); err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrMissingTool, cfg.Binary, err)
 	}
-	m := &MediaMTX{MediaMTXConfig: cfg, log: slog.New(slog.DiscardHandler), client: &http.Client{Timeout: 5 * time.Second}, pulls: map[string]*pullHandle{},
-		leftover: func(int) {}}
+	m := &MediaMTX{MediaMTXConfig: cfg, log: slog.New(slog.DiscardHandler), client: &http.Client{Timeout: 5 * time.Second}, patient: &http.Client{},
+		pulls: map[string]*pullHandle{}, refused: map[string]refusal{}, asking: map[string]*asking{}, leftover: func(int) {}}
 	for _, o := range opts {
 		o(m)
 	}
@@ -349,12 +385,10 @@ func (m *MediaMTX) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	logFile, err := os.Create(filepath.Join(m.WorkDir, "mediamtx.log")) //nolint:gosec // WorkDir is ours
-	if err != nil {
-		return err
+	if m.output == nil { // one for all starts
+		m.output = newEngineLog(filepath.Join(m.WorkDir, "mediamtx.log"), m.log)
 	}
-	defer func() { _ = logFile.Close() }() // the engine has its own
-	p, err := startProcess(m.Binary, confPath, m.WorkDir, logFile, m.StopGrace, m.log)
+	p, err := startProcess(m.Binary, confPath, m.WorkDir, m.output, m.StopGrace, m.log)
 	if err != nil {
 		return fmt.Errorf("video: start mediamtx: %w", err)
 	}
@@ -467,11 +501,47 @@ func (m *MediaMTX) Stop() error {
 // pull; the same source again leaves it running.
 func (m *MediaMTX) AddSource(ctx context.Context, src Source) error {
 	name := pathName(src.Camera, src.Stream)
-	if err := m.putPath(ctx, name); err != nil {
+	err := m.putPath(ctx, name)
+	m.noteAdded(ctx, name, src, err)
+	if err != nil {
 		return err
 	}
 	m.startPull(name, src)
 	return nil
+}
+
+// noteAdded remembers a Source that the engine did not add. That the Hive ended the call,
+// has no socket or no engine is no refusal.
+func (m *MediaMTX) noteAdded(ctx context.Context, name string, src Source, err error) {
+	m.pullsMu.Lock()
+	defer m.pullsMu.Unlock()
+	switch {
+	case err == nil:
+		delete(m.refused, name)
+	case ctx.Err() == nil && !errors.Is(err, ErrNotAsked) && !errors.Is(err, ErrNotReady):
+		m.refused[name] = refusal{src: src, at: time.Now().UTC()}
+	}
+}
+
+// Uptakes tells of every Source what the engine does with it (ingest.Taking), from
+// memory: the engine is not asked.
+func (m *MediaMTX) Uptakes() []SourceUptake {
+	m.pullsMu.Lock()
+	defer m.pullsMu.Unlock()
+	out := make([]SourceUptake, 0, len(m.pulls)+len(m.refused))
+	for name, h := range m.pulls {
+		u := Uptake(h.uptake.Load())
+		if _, no := m.refused[name]; no && u == Untold {
+			u = Refused
+		}
+		out = append(out, SourceUptake{Camera: h.src.Camera, Stream: h.src.Stream, Uptake: u})
+	}
+	for name, r := range m.refused {
+		if m.pulls[name] == nil {
+			out = append(out, SourceUptake{Camera: r.src.Camera, Stream: r.src.Stream, Uptake: Refused})
+		}
+	}
+	return out
 }
 
 // putPath creates or replaces an engine path that waits for a publisher.
@@ -502,10 +572,10 @@ func (m *MediaMTX) startPull(name string, src Source) {
 	target := m.pub.url(name)
 	m.mu.Unlock()
 
-	m.pullsMu.Lock()
-	defer m.pullsMu.Unlock()
+	m.changing.Lock()
+	defer m.changing.Unlock()
 	var ring *pull.Ring
-	if h, ok := m.pulls[name]; ok {
+	if h := m.pullInto(name); h != nil {
 		if h.src == src {
 			return
 		}
@@ -520,11 +590,13 @@ func (m *MediaMTX) startPull(name string, src Source) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &pullHandle{src: src, keyframes: ring, cancel: cancel, done: make(chan struct{})}
+	m.pullsMu.Lock()
 	m.pulls[name] = h
+	m.pullsMu.Unlock()
 	go func() {
 		defer close(h.done)
 		pull.Run(ctx, pull.Config{Source: src.URL, Target: target, Audio: src.Audio, OnFrame: m.frameFunc(src), Keyframes: ring,
-			OnFailure: h.failure.Store, Login: m.login(src.Camera), OnLogin: h.inClear.Store, Logger: m.log.With("camera", src.Camera, "stream", src.Stream)})
+			OnFailure: h.told, Login: m.login(src.Camera), OnLogin: h.inClear.Store, Logger: m.log.With("camera", src.Camera, "stream", src.Stream)})
 	}()
 }
 
@@ -561,28 +633,35 @@ func (m *MediaMTX) frameFunc(src Source) pull.FrameFunc {
 	return func(at time.Time, size int, key bool) { sink(cam, stream, Frame{At: at, Size: size, Key: key}) }
 }
 
-// stopPull ends a path's pull; it reports whether there was one.
-func (m *MediaMTX) stopPull(name string) bool {
+// stopPull ends a path's pull and forgets the Source.
+func (m *MediaMTX) stopPull(name string) {
+	m.changing.Lock()
+	defer m.changing.Unlock()
+	if h := m.pullInto(name); h != nil {
+		h.stop()
+	}
 	m.pullsMu.Lock()
 	defer m.pullsMu.Unlock()
-	h, ok := m.pulls[name]
-	if ok {
-		h.stop()
-		delete(m.pulls, name)
-	}
-	return ok
+	delete(m.pulls, name)
+	delete(m.refused, name)
 }
 
 func (m *MediaMTX) stopPulls() {
+	m.changing.Lock()
+	defer m.changing.Unlock()
 	m.pullsMu.Lock()
-	defer m.pullsMu.Unlock()
-	for _, h := range m.pulls {
+	all := slices.Collect(maps.Values(m.pulls))
+	m.pullsMu.Unlock()
+	for _, h := range all {
 		h.cancel() // all at once: one that hangs costs its time once
 	}
-	for name, h := range m.pulls {
-		h.stop()
-		delete(m.pulls, name)
+	for _, h := range all {
+		<-h.done
 	}
+	m.pullsMu.Lock()
+	defer m.pullsMu.Unlock()
+	clear(m.pulls)
+	clear(m.refused)
 }
 
 // pullInto returns the pull that publishes to a path; nil when there is none.
@@ -592,10 +671,26 @@ func (m *MediaMTX) pullInto(name string) *pullHandle {
 	return m.pulls[name]
 }
 
-// RemoveSource implements Engine.
+// notAdded is why the Source of a path that the engine does not know has no video; nil for
+// one that the engine did not refuse.
+func (m *MediaMTX) notAdded(name string) *pull.Failure {
+	m.pullsMu.Lock()
+	defer m.pullsMu.Unlock()
+	if r, ok := m.refused[name]; ok {
+		return &pull.Failure{Reason: pull.Engine, At: r.at}
+	}
+	return nil
+}
+
+// RemoveSource implements Engine. It fails while the path still closes its recording; the
+// pull has ended all the same.
 func (m *MediaMTX) RemoveSource(ctx context.Context, cam CameraID, s Stream) error {
-	m.stopPull(pathName(cam, s))
-	status, resp, err := m.api(ctx, http.MethodDelete, "/v3/config/paths/delete/"+pathName(cam, s), nil)
+	name := pathName(cam, s)
+	m.stopPull(name)
+	if err := m.released(ctx, name); err != nil {
+		return err
+	}
+	status, resp, err := m.api(ctx, http.MethodDelete, "/v3/config/paths/delete/"+name, nil)
 	if err != nil {
 		return err
 	}
@@ -605,11 +700,88 @@ func (m *MediaMTX) RemoveSource(ctx context.Context, cam CameraID, s Stream) err
 	return nil
 }
 
+// released waits until a path has let go of its stream, whose pull has ended. A path that
+// is deleted before keeps the engine's path manager waiting for as long as its recorder
+// waits for the disk, and with it every other Camera's reconnect and the question whether
+// the engine lives: the Hive would end an engine that records (ADR-0002, #294). This only
+// keeps the one who asks waiting: the path answers when it has closed the recording.
+func (m *MediaMTX) released(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, releaseLimit)
+	defer cancel()
+	for {
+		code, resp, err := m.ask(ctx, "/v3/paths/get/"+name)
+		if err != nil {
+			return fmt.Errorf("video: %s is not deleted while it closes its recording: %w", name, err)
+		}
+		if st, err := parseStatus(resp); code != http.StatusOK || err == nil && !st.Ready {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("video: %s is not deleted: it keeps its stream", name)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// asking is a question about paths; the answer is there once done is closed.
+type asking struct {
+	done chan struct{}
+	code int
+	body []byte
+	err  error
+}
+
+// ask asks the engine about paths, with a GET of one or of the list of all, and waits as
+// long as for any call. A path whose recorder waits for the disk does not answer, and
+// MediaMTX keeps each question, with its connection, until it does, though nobody waits
+// for it any more. So each question is there once at a time, and who comes meanwhile waits
+// for it, too. Its answer may be older than they are: then they ask anew.
+func (m *MediaMTX) ask(ctx context.Context, path string) (int, []byte, error) {
+	limit, cancel := context.WithTimeout(ctx, m.client.Timeout)
+	defer cancel()
+	for first := true; ; first = false {
+		a, mine := m.pending(ctx, path)
+		select {
+		case <-a.done:
+			if mine || !first {
+				return a.code, a.body, a.err
+			}
+		case <-limit.Done():
+			return 0, nil, fmt.Errorf("video: the engine does not answer %s: %w", path, limit.Err())
+		}
+	}
+}
+
+// pending returns the question that has no answer yet, or a new one, which is the
+// caller's.
+func (m *MediaMTX) pending(ctx context.Context, path string) (a *asking, mine bool) {
+	m.askingMu.Lock()
+	defer m.askingMu.Unlock()
+	if a := m.asking[path]; a != nil {
+		return a, false
+	}
+	a = &asking{done: make(chan struct{})}
+	m.asking[path] = a
+	open := context.WithoutCancel(ctx) // it ends with the answer or with the engine
+	go func() {
+		a.code, a.body, a.err = m.call(open, m.patient, http.MethodGet, path, nil)
+		m.askingMu.Lock()
+		delete(m.asking, path)
+		m.askingMu.Unlock()
+		close(a.done)
+	}()
+	return a, true
+}
+
+// releaseLimit is for a path to let go of its stream.
+const releaseLimit = 5 * time.Second
+
 // Status implements Engine. A source whose camera sends no video (yet) is
 // not ready, whether the engine lists its path or not, and says why.
 func (m *MediaMTX) Status(ctx context.Context, cam CameraID, s Stream) (Status, error) {
 	name := pathName(cam, s)
-	code, resp, err := m.api(ctx, http.MethodGet, "/v3/paths/get/"+name, nil)
+	code, resp, err := m.ask(ctx, "/v3/paths/get/"+name)
 	if err != nil {
 		return Status{}, err
 	}
@@ -617,7 +789,9 @@ func (m *MediaMTX) Status(ctx context.Context, cam CameraID, s Stream) (Status, 
 	var st Status
 	switch {
 	case code == http.StatusNotFound && h == nil:
-		return Status{}, ErrNotFound
+		if st.Failure = m.notAdded(name); st.Failure == nil {
+			return Status{}, ErrNotFound
+		}
 	case code == http.StatusNotFound:
 	case code != http.StatusOK:
 		return Status{}, fmt.Errorf("video: status: %s", resp)
@@ -647,7 +821,39 @@ func (m *MediaMTX) Segments(ctx context.Context, cam CameraID, s Stream) ([]Segm
 	return parseSegments(resp)
 }
 
-// api performs one control-API call and returns status code and body.
+// alive is a path in the configuration of every start that no Camera has: nobody
+// publishes to it, and it records nothing.
+const alive = "hive/alive"
+
+// question is what Answers asks for. The engine's one path manager has to answer it;
+// without the manager no Camera is recorded. A Camera's path, and so the list of all,
+// would wait for a slow disk; a path that is not there would be a line in the engine's
+// log each time, and that may be on a slow disk too (#294).
+const question = "/v3/paths/get/" + alive
+
+// ErrNotAsked is a question that never left the Hive, which has no socket for it: it
+// says nothing about the engine.
+var ErrNotAsked = errors.New("video: the engine could not be asked")
+
+// Answers asks the engine whether it lives (#290); any answer says so. It waits as long
+// as ctx lets it.
+func (m *MediaMTX) Answers(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.apiURL(question), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := m.patient.Do(req)
+	if err != nil {
+		if pull.NoSocket(err) {
+			return fmt.Errorf("%w: %w", ErrNotAsked, err)
+		}
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16)) // for the connection's next use
+	_ = resp.Body.Close()
+	return nil
+}
+
 // iceEntry is MediaMTX's webrtcICEServers2 item.
 type iceEntry struct {
 	URL      string `json:"url"`
@@ -655,22 +861,64 @@ type iceEntry struct {
 	Password string `json:"password,omitempty"`
 }
 
-// SetICEServers replaces the ICE servers the running engine advertises to
-// WebRTC viewers (STUN/TURN) without a restart; it implements ICEUpdater.
-func (m *MediaMTX) SetICEServers(ctx context.Context, servers []ICEServer) error {
-	list := make([]iceEntry, 0, len(servers))
-	for _, s := range servers {
-		list = append(list, iceEntry(s))
-	}
-	body, _ := json.Marshal(map[string]any{"webrtcICEServers2": list})
-	status, out, err := m.api(ctx, http.MethodPatch, "/v3/config/global/patch", body)
+// iceSchemes are those MediaMTX takes. With another one it does not start, and the
+// Hive would not record for what the cloud sent.
+var iceSchemes = []string{"stun:", "turn:", "turns:"}
+
+// errPathWaits is an engine that must not be given new servers now.
+var errPathWaits = errors.New("video: the engine keeps its ICE servers while a path does not answer")
+
+// pathsLimit is for all paths to answer; a remote viewer's offer waits for it.
+const pathsLimit = time.Second
+
+// pathsAnswer asks the engine for its paths, each of which has to answer.
+func (m *MediaMTX) pathsAnswer(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, pathsLimit)
+	defer cancel()
+	_, _, err := m.ask(ctx, "/v3/paths/list")
 	if err != nil {
-		return err
-	}
-	if status/100 != 2 {
-		return fmt.Errorf("video: set ICE servers: %d: %s", status, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%w: %w", errPathWaits, err)
 	}
 	return nil
+}
+
+// SetICEServers replaces the ICE servers the engine advertises to WebRTC viewers
+// (STUN/TURN), in the running one without a restart and in every one started later
+// (#290); it implements ICEUpdater.
+//
+// For new servers MediaMTX closes its WebRTC server and its API and opens them again. The
+// closing waits for every viewer, a viewer for its path, a path for its disk: without an
+// API the Hive would end an engine that records (ADR-0002, #294). So while a path does not
+// answer this fails and the engine goes on with the servers it has; the cloud pushes again
+// before the next remote viewer's offer.
+func (m *MediaMTX) SetICEServers(ctx context.Context, servers []ICEServer) error {
+	list := make([]iceEntry, 0, len(servers))
+	for n, s := range servers {
+		if !slices.ContainsFunc(iceSchemes, func(scheme string) bool { return strings.HasPrefix(s.URL, scheme) }) {
+			return fmt.Errorf("video: ICE server %d of %d is neither STUN nor TURN", n+1, len(servers))
+		}
+		list = append(list, iceEntry(s))
+	}
+	m.mu.Lock()
+	m.ICEServers = slices.Clone(servers)
+	m.mu.Unlock()
+	err := m.pathsAnswer(ctx)
+	if err == nil {
+		err = m.patchICEServers(ctx, list)
+	}
+	if errors.Is(err, ErrNotReady) {
+		return nil // not running: it starts with them
+	}
+	return err
+}
+
+func (m *MediaMTX) patchICEServers(ctx context.Context, list []iceEntry) error {
+	body, _ := json.Marshal(map[string]any{"webrtcICEServers2": list})
+	status, out, err := m.api(ctx, http.MethodPatch, "/v3/config/global/patch", body)
+	if err == nil && status/100 != 2 {
+		return fmt.Errorf("video: set ICE servers: %d: %s", status, strings.TrimSpace(string(out)))
+	}
+	return err
 }
 
 // SetSegmentDuration changes how long recording segments are, for the
@@ -709,22 +957,33 @@ func (m *MediaMTX) pathNames() []string {
 	return names
 }
 
+func (m *MediaMTX) apiURL(path string) string {
+	return fmt.Sprintf("http://%s:%d%s", m.Host, m.APIPort, path)
+}
+
+// api performs one control-API call and returns status code and body.
 func (m *MediaMTX) api(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
+	return m.call(ctx, m.client, method, path, body)
+}
+
+func (m *MediaMTX) call(ctx context.Context, client *http.Client, method, path string, body []byte) (int, []byte, error) {
 	m.mu.Lock()
 	running := m.proc != nil
 	m.mu.Unlock()
 	if !running {
 		return 0, nil, ErrNotReady
 	}
-	u := fmt.Sprintf("http://%s:%d%s", m.Host, m.APIPort, path)
-	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, m.apiURL(path), bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := m.client.Do(req)
+	resp, err := client.Do(req)
+	if pull.NoSocket(err) {
+		return 0, nil, fmt.Errorf("%w: %w", ErrNotAsked, err)
+	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("video: mediamtx api %s %s: %w", method, path, err)
 	}

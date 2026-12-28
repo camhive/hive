@@ -1,7 +1,7 @@
-import type { InputHTMLAttributes } from "react";
+import type { ComponentProps } from "react";
 
 /** Labelled input; the hint is linked by aria-describedby so the label text stays exact. */
-export function Field({ label, hint, ...rest }: { label: string; hint?: string } & InputHTMLAttributes<HTMLInputElement>) {
+export function Field({ label, hint, ...rest }: { label: string; hint?: string } & ComponentProps<"input">) {
   const id = rest.id ?? rest.name ?? label;
   const hintId = hint ? `${id}-hint` : undefined;
   return (

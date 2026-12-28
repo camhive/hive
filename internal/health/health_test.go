@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/camhive/hive/internal/domain/camera"
 	"github.com/camhive/hive/internal/health"
 	"github.com/camhive/hive/internal/pull"
+	"github.com/camhive/hive/internal/pulse"
 	"github.com/camhive/hive/internal/video"
 )
 
@@ -464,4 +468,138 @@ func TestMonitorKeepsLoginsOutOfTheLastError(t *testing.T) {
 	if s := string(raw); strings.Contains(s, "hunter2") || !strings.Contains(s, "10.0.0.9:554/ch1 failed") {
 		t.Fatalf("health: %s", s)
 	}
+}
+
+type stuckStore struct {
+	memStore
+	stuck atomic.Bool
+}
+
+func (s *stuckStore) List(ctx context.Context) ([]camera.Camera, error) {
+	if s.stuck.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.memStore.List(ctx)
+}
+
+type silentEngine struct{ video.Engine }
+
+func (silentEngine) Status(context.Context, video.CameraID, video.Stream) (video.Status, error) {
+	time.Sleep(5 * time.Second)
+	return video.Status{}, errors.New("no answer")
+}
+
+// #283: the poll says that it moves, also when an engine that hangs makes one
+// round of it last for minutes; not when the store never answers.
+func TestRunSaysThatItMoves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		st := &stuckStore{}
+		for n := range 50 { // two streams each: 500 s for one round
+			st.cams = append(st.cams, cam(t, "c"+strconv.Itoa(n)))
+		}
+		p := pulse.New()
+		go health.New(st, silentEngine{}, health.Options{Step: p.Part("health").Step}).Run(ctx)
+		for range 60 {
+			time.Sleep(time.Minute)
+			if s := p.State(); s.Stalled != "" {
+				t.Fatalf("a silent engine: %+v", s)
+			}
+		}
+		st.stuck.Store(true)
+		time.Sleep(20 * time.Minute)
+		if s := p.State(); s.Stalled != "health" {
+			t.Fatalf("a store that hangs: %+v", s)
+		}
+	})
+}
+
+// A hive without cameras, or whose store answers with errors, moves.
+func TestRunMovesWithoutCamerasAndOnErrors(t *testing.T) {
+	for name, st := range map[string]health.CameraLister{"none": &memStore{}, "errors": brokenStore{}} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			p := pulse.New()
+			go health.New(st, silentEngine{}, health.Options{Step: p.Part("health").Step}).Run(ctx)
+			time.Sleep(time.Hour)
+			if s := p.State(); s.Stalled != "" {
+				t.Fatalf("%s: %+v", name, s)
+			}
+		})
+	}
+}
+
+type brokenStore struct{}
+
+func (brokenStore) List(context.Context) ([]camera.Camera, error) {
+	return nil, errors.New("disk I/O error")
+}
+
+// hangingEngine takes a question and answers none until it is let go.
+type hangingEngine struct {
+	video.Engine
+	asked chan struct{}
+	letGo chan struct{}
+}
+
+func (e hangingEngine) Status(context.Context, video.CameraID, video.Stream) (video.Status, error) {
+	e.asked <- struct{}{}
+	<-e.letGo
+	return video.Status{Ready: true}, nil
+}
+
+// #290: while the engine hangs the last poll answers. /healthz, `hive status`, the
+// heartbeat and the recording watchdog all read it.
+func TestTheLastPollAnswersWhileTheEngineHangs(t *testing.T) {
+	c := cam(t, "a")
+	e := hangingEngine{asked: make(chan struct{}), letGo: make(chan struct{})}
+	m := health.New(&memStore{cams: []camera.Camera{c}}, e, health.Options{})
+	polled := make(chan error)
+	go func() { polled <- m.Poll(t.Context()) }()
+	<-e.asked // the poll waits for the engine now
+	read := make(chan []health.CameraHealth, 1)
+	go func() { _ = m.Camera(string(c.ID)); read <- m.All() }()
+	select {
+	case <-read:
+	case <-time.After(5 * time.Second):
+		t.Error("the state of the cameras waits for the engine")
+	}
+	close(e.letGo)
+	<-e.asked // the second stream
+	if err := <-polled; err != nil {
+		t.Fatal(err)
+	}
+	if all := m.All(); len(all) != 1 || !all[0].Online || len(all[0].Streams) != 2 {
+		t.Fatalf("after the poll: %+v", all)
+	}
+}
+
+// The engine is not asked for a camera that is switched off.
+func TestASwitchedOffCameraIsNotAskedFor(t *testing.T) {
+	on, off := cam(t, "a"), cam(t, "b")
+	disabled := false
+	off, err := off.Update(camera.Patch{Enabled: &disabled}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &countingEngine{}
+	if err := health.New(&memStore{cams: []camera.Camera{on, off}}, e, health.Options{}).Poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{string(on.ID), string(on.ID)}; !slices.Equal(e.asked, want) {
+		t.Fatalf("asked for %v, want %v", e.asked, want)
+	}
+}
+
+type countingEngine struct {
+	video.Engine
+	asked []string
+}
+
+func (e *countingEngine) Status(_ context.Context, cam video.CameraID, _ video.Stream) (video.Status, error) {
+	e.asked = append(e.asked, string(cam))
+	return video.Status{}, nil
 }

@@ -1,9 +1,14 @@
 package archive
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
+	"slices"
+	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
 )
@@ -25,55 +30,60 @@ type Activity struct {
 }
 
 // ActivityOf profiles a fragmented MP4 segment up to its last whole
-// fragment, so a file still being written yields what is already there.
+// fragment, so a file still being written yields what is already there. Of a
+// damaged one it gives what comes before the damage, and ErrDamaged.
 func ActivityOf(data []byte) (Activity, error) {
-	head, frags, err := splitFMP4(data)
-	if err != nil {
-		return Activity{}, err
+	m, err := measure(memory{bytes.NewReader(data)})
+	if m.activity == nil {
+		return Activity{}, cmp.Or(err, errors.New("archive: no video track"))
 	}
-	moov, _ := find(head, "moov")
-	video, audio, _ := pickTracks(moov)
-	if video == nil {
-		return Activity{}, errors.New("archive: no video track")
-	}
-	var parts fmp4.Parts
-	if len(frags) > 0 {
-		if err := parts.Unmarshal(frags); err != nil {
-			return Activity{}, err
-		}
-	}
-	a := Activity{StepS: ActivityStepS, VideoKbps: videoKbps(parts, video)}
-	if audio != nil {
-		a.SoundDB = soundDB(parts, audio, len(a.VideoKbps))
-	}
-	return a, nil
+	return *m.activity, err
 }
 
-// splitFMP4 returns the boxes up to moov and the whole moof+mdat pairs after
-// it; a trailing fragment without its mdat is left out.
-func splitFMP4(data []byte) (head, frags []byte, err error) {
-	if len(data) < 8 || string(data[4:8]) != "ftyp" {
-		return nil, nil, errors.New("archive: not an MP4 file")
+// memory is a segment held in memory.
+type memory struct{ *bytes.Reader }
+
+// Close implements SegmentFile.
+func (memory) Close() error { return nil }
+
+// measured is what the index keeps of a segment's footage.
+type measured struct {
+	duration time.Duration
+	activity *Activity // nil without video
+}
+
+// measure reads a whole segment for its row (readOn).
+func measure(f SegmentFile) (measured, error) {
+	_, m, err := readOn(f, nil)
+	return m, err
+}
+
+// readMoov reads the moov box at the start of a segment, and where the
+// fragments begin. It leaves the box unparsed: what the index needs of it is
+// there also when the media library refuses the rest.
+func readMoov(f SegmentFile) (moov []byte, end int64, err error) {
+	ftyp, err := boxAt(f, 0)
+	if errors.Is(err, errTruncated) || err == nil && ftyp.typ != "ftyp" {
+		return nil, 0, errors.New("archive: not an MP4 file")
 	}
-	headEnd, end, pairEnd := -1, 0, 0
-	for end+8 <= len(data) {
-		size := int(binary.BigEndian.Uint32(data[end : end+4]))
-		if size < 8 || end+size > len(data) {
-			break
-		}
-		typ := string(data[end+4 : end+8])
-		end += size
-		switch {
-		case typ == "moov":
-			headEnd, pairEnd = end, end
-		case typ == "mdat" && headEnd >= 0:
-			pairEnd = end
-		}
+	if err != nil {
+		return nil, 0, err
 	}
-	if headEnd < 0 {
-		return nil, nil, errors.New("archive: no moov")
+	b, err := findBox(f, 0, "moov")
+	if errors.Is(err, errTruncated) {
+		return nil, 0, errors.New("archive: no moov")
 	}
-	return data[:headEnd], data[headEnd:pairEnd], nil
+	if err != nil {
+		return nil, 0, err
+	}
+	if b.size > maxHeaderBytes {
+		return nil, 0, fmt.Errorf("%w: header of %d bytes", ErrDamaged, b.size)
+	}
+	raw := make([]byte, b.size)
+	if err := readAt(f, raw, b.off); err != nil {
+		return nil, 0, err
+	}
+	return raw[8:], b.off + b.size, nil
 }
 
 // mediaTrack is what profiling needs of a track.
@@ -89,7 +99,7 @@ type mediaTrack struct {
 // reads the boxes itself: the engine's segments carry user data general MP4
 // readers refuse.
 func pickTracks(moov []byte) (video, audio *mediaTrack, sound bool) {
-	for _, b := range boxes(moov) {
+	for b := range boxes(moov) {
 		if b.typ != "trak" {
 			continue
 		}
@@ -153,73 +163,116 @@ func descend(payload []byte, path ...string) ([]byte, bool) {
 	return payload, true
 }
 
-// timedSample is a sample with its time in seconds from the track's first sample.
-type timedSample struct {
-	at      float64
-	payload []byte
+// profile collects a segment's Activity, fragment by fragment.
+type profile struct {
+	video, audio   runClock
+	bytes          []float64 // of video, per bucket
+	squares, count []float64 // of sound: the samples' squares and how many, per bucket
 }
 
-// samplesOf lists a track's samples in order with their times.
-func samplesOf(parts fmp4.Parts, tr *mediaTrack) (out []timedSample, end float64) {
-	first, started := uint64(0), false
-	for _, p := range parts {
-		for _, pt := range p.Tracks {
-			if pt.ID != tr.id {
-				continue
-			}
-			if !started {
-				first, started = pt.BaseTime, true
-			}
-			t := pt.BaseTime
-			for _, s := range pt.Samples {
-				out = append(out, timedSample{at: float64(t-first) / float64(tr.timescale), payload: s.Payload})
-				t += uint64(s.Duration)
-			}
-			end = float64(t-first) / float64(tr.timescale)
+// newProfile is the profile of the tracks a moov names; nil without video.
+func newProfile(moov []byte) *profile {
+	video, audio, _ := pickTracks(moov)
+	if video == nil {
+		return nil
+	}
+	return &profile{video: runClock{mediaTrack: video}, audio: runClock{mediaTrack: audio}}
+}
+
+// add counts one fragment in, which reach has let pass; a nil profile counts
+// nothing.
+func (p *profile) add(parts fmp4.Parts) {
+	if p == nil {
+		return
+	}
+	p.video.each(parts, func(k int, payload []byte) {
+		p.bytes = widen(p.bytes, k)
+		p.bytes[k] += float64(len(payload))
+	})
+	p.audio.each(parts, func(k int, payload []byte) {
+		p.squares, p.count = widen(p.squares, k), widen(p.count, k)
+		for i := 0; i+1 < len(payload); i += 2 {
+			v := sample16(payload[i:], p.audio.little)
+			p.squares[k] += v * v
+			p.count[k]++
+		}
+	})
+}
+
+// widen makes room for bucket k, which lies within maxSegment.
+func widen(s []float64, k int) []float64 {
+	for len(s) <= k {
+		s = append(s, 0)
+	}
+	return s
+}
+
+// activity is the profile so far; nil for a nil one.
+func (p *profile) activity() *Activity {
+	if p == nil {
+		return nil
+	}
+	a := &Activity{StepS: ActivityStepS, VideoKbps: videoKbps(p.bytes, p.video.seconds())}
+	if p.audio.mediaTrack != nil {
+		a.SoundDB = make([]int, len(a.VideoKbps))
+		p.squares, p.count = widen(p.squares, len(a.SoundDB)), widen(p.count, len(a.SoundDB))
+		for k := range a.SoundDB {
+			a.SoundDB[k] = level(p.squares[k], p.count[k])
 		}
 	}
-	return out, end
+	return a
 }
 
-// videoKbps is the video bit rate per bucket; the last bucket is averaged
-// over the part of it the segment covers.
-func videoKbps(parts fmp4.Parts, video *mediaTrack) []int {
-	samples, end := samplesOf(parts, video)
+// runClock times one track's samples from the first of them.
+type runClock struct {
+	*mediaTrack        // nil: the segment has no such track
+	started     bool   // the first run was seen
+	first, end  uint64 // decode times of the first sample, and of the latest end of a run
+}
+
+// each gives visit the track's samples in a fragment, each with the bucket
+// it begins in; what steps back behind the first one counts in its bucket.
+func (c *runClock) each(parts fmp4.Parts, visit func(bucket int, payload []byte)) {
+	for _, p := range parts {
+		for _, t := range p.Tracks {
+			if c.mediaTrack != nil && t.ID == c.id {
+				c.run(t, visit)
+			}
+		}
+	}
+}
+
+func (c *runClock) run(t *fmp4.PartTrack, visit func(bucket int, payload []byte)) {
+	at := t.BaseTime
+	if !c.started {
+		c.started, c.first, c.end = true, at, at
+	}
+	for _, s := range t.Samples {
+		visit(int((max(at, c.first)-c.first)/(ActivityStepS*uint64(c.timescale))), s.Payload) //nolint:gosec // within maxSegment
+		at += uint64(s.Duration)
+	}
+	c.end = max(c.end, at)
+}
+
+// seconds is where the track ends, from the first sample.
+func (c *runClock) seconds() float64 { return float64(c.end-c.first) / float64(c.timescale) }
+
+// videoKbps is the bit rate per bucket of video that ends at end; the last
+// bucket is averaged over the part of it the segment covers, and has what
+// begins at the end too.
+func videoKbps(byteSum []float64, end float64) []int {
 	n := int(math.Ceil(end / ActivityStepS))
 	if n <= 0 {
 		return nil
 	}
-	byteSum := make([]float64, n)
-	for _, s := range samples {
-		byteSum[min(int(s.at/ActivityStepS), n-1)] += float64(len(s.payload))
-	}
 	out := make([]int, n)
+	byteSum = widen(slices.Clone(byteSum), n-1) // a copy: the profile may go on
+	for _, b := range byteSum[n:] {
+		byteSum[n-1] += b
+	}
 	for k := range out {
 		span := min(float64(ActivityStepS), end-float64(k*ActivityStepS))
 		out[k] = int(math.Round(byteSum[k] * 8 / 1000 / span))
-	}
-	return out
-}
-
-// soundDB is the RMS level per bucket in dBFS, n buckets long.
-func soundDB(parts fmp4.Parts, audio *mediaTrack, n int) []int {
-	little := audio.little
-	samples, _ := samplesOf(parts, audio)
-	sumSq, count := make([]float64, n), make([]int, n)
-	for _, s := range samples {
-		k := int(s.at / ActivityStepS)
-		if k >= n {
-			break
-		}
-		for i := 0; i+1 < len(s.payload); i += 2 {
-			v := sample16(s.payload[i:], little)
-			sumSq[k] += v * v
-			count[k]++
-		}
-	}
-	out := make([]int, n)
-	for k := range out {
-		out[k] = level(sumSq[k], count[k])
 	}
 	return out
 }
@@ -234,10 +287,10 @@ func sample16(b []byte, little bool) float64 {
 }
 
 // level turns a sum of squared 16-bit samples into dBFS, floored at SilenceDB.
-func level(sumSq float64, count int) int {
+func level(sumSq, count float64) int {
 	if count == 0 || sumSq == 0 {
 		return SilenceDB
 	}
-	db := 20 * math.Log10(math.Sqrt(sumSq/float64(count))/32768)
+	db := 20 * math.Log10(math.Sqrt(sumSq/count)/32768)
 	return max(SilenceDB, int(math.Round(db)))
 }

@@ -19,12 +19,14 @@ type cloudLink struct {
 	mu        sync.Mutex
 	connected bool
 	got       []protocol.Event
+	refused   protocol.Event // the last one offered while disconnected
 }
 
 func (l *cloudLink) emit(_ context.Context, e protocol.Event) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.connected {
+		l.refused = e
 		return tunnel.ErrNotConnected
 	}
 	l.got = append(l.got, e)
@@ -35,6 +37,30 @@ func (l *cloudLink) connect() {
 	l.mu.Lock()
 	l.connected = true
 	l.mu.Unlock()
+}
+
+// connectWhenNextIs connects once the agent has offered the event eventID,
+// which must be the one it sends first, and was refused. The agent picks an
+// event and then offers it: one picked before the others were queued goes out
+// first, rightly, when the link comes up in between. After this refusal every
+// pick is of the full lanes.
+func (l *cloudLink) connectWhenNextIs(t *testing.T, eventID int) {
+	t.Helper()
+	next := func() int {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		var d struct {
+			EventID int `json:"event_id"`
+		}
+		_ = json.Unmarshal(l.refused.Data, &d) // none refused yet: 0
+		return d.EventID
+	}
+	for deadline := time.Now().Add(5 * time.Second); next() != eventID; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent offers event %d first, want %d", next(), eventID)
+		}
+	}
+	l.connect()
 }
 
 // names returns the names of delivered events other than heartbeats.
@@ -96,7 +122,7 @@ func TestAPromptEventGoesOutBeforeQueuedStatusEvents(t *testing.T) {
 	ag := startAgent(t, clock, l)
 	ag.Emit("camera.offline", map[string]string{"camera": "a"})
 	ag.EmitPrompt("motion", map[string]any{"camera": "b", "event_id": 7})
-	l.connect()
+	l.connectWhenNextIs(t, 7)
 	ag.Emit("camera.online", map[string]string{"camera": "a"}) // wakes the loop
 
 	got := waitNames(t, l, 3)
@@ -118,7 +144,7 @@ func TestAPromptEventOlderThanItsTTLIsDroppedNotReplayed(t *testing.T) {
 	ag.Emit("camera.offline", map[string]string{"camera": "a"})
 	clock.advance(hiveagent.PromptTTL + time.Second)
 	ag.EmitPrompt("motion", map[string]any{"camera": "b", "event_id": 2})
-	l.connect()
+	l.connectWhenNextIs(t, 2)
 	ag.Emit("camera.online", map[string]string{"camera": "a"})
 
 	waitNames(t, l, 3)
@@ -144,7 +170,7 @@ func TestThePromptLaneKeepsOnlyTheNewestEntries(t *testing.T) {
 	if ag.Pending() != 0 {
 		t.Fatalf("prompt events counted in the status queue: %d", ag.Pending())
 	}
-	l.connect()
+	l.connectWhenNextIs(t, 5)
 	ag.Emit("camera.online", nil)
 
 	got := waitNames(t, l, hiveagent.MaxPromptEvents+1)
@@ -173,7 +199,7 @@ func TestStoredEventsReachTheCloudWithTheirIDAndMotionOnlyAtItsStart(t *testing.
 	ag.EmitStart(low)
 	low.End = began.Add(time.Hour)
 	ag.EmitStart(low)
-	l.connect()
+	l.connectWhenNextIs(t, 42)
 	ag.Emit("camera.online", nil)
 
 	waitNames(t, l, 4)

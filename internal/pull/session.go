@@ -143,8 +143,9 @@ func (s *session) unpublish() {
 func (s *session) end(err error) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cfg.OnFailure(&Failure{Reason: reasonOf(err, !s.playing.IsZero()), At: time.Now().UTC()})
-	if s.playing.IsZero() {
+	hadVideo := !s.playing.IsZero()
+	s.cfg.OnFailure(&Failure{Reason: reasonOf(err, hadVideo), At: time.Now().UTC(), Unanswered: !hadVideo && unanswered(err)})
+	if !hadVideo {
 		return 0
 	}
 	return time.Since(s.playing)

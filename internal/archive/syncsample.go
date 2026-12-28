@@ -48,7 +48,11 @@ func (r *Reader) SyncSamples(ctx context.Context, camera, stream string, from, t
 // syncSamples gives take the sync samples of one segment, those of
 // fragments that end before from left out, until it refuses one.
 func (r *Reader) syncSamples(ctx context.Context, seg Segment, from time.Time, take func(SyncSample) bool) (more bool, err error) {
-	s, err := openSegment(r.open, seg)
+	var s openedSegment
+	err = unharmed(r.log, &seg.Path, func() (err error) {
+		s, err = openSegment(r.open, seg)
+		return err
+	})
 	if err != nil {
 		return true, err
 	}
@@ -59,7 +63,10 @@ func (r *Reader) syncSamples(ctx context.Context, seg Segment, from time.Time, t
 	}
 	for off := int64(0); ctx.Err() == nil; {
 		var samples []SyncSample
-		samples, off, err = nextSync(s.file, off, video, seg.Start, from)
+		err := unharmed(r.log, &seg.Path, func() (err error) {
+			samples, off, err = nextSync(s, off, video, seg.Start, from)
+			return err
+		})
 		if errors.Is(err, errTruncated) {
 			return true, nil
 		}
@@ -77,12 +84,15 @@ func (r *Reader) syncSamples(ctx context.Context, seg Segment, from time.Time, t
 
 // nextSync gives the sync samples of the next fragment from off on, and
 // where the one after it is looked for. errTruncated: there is no whole one.
-func nextSync(f SegmentFile, off int64, video *fmp4.InitTrack, start, from time.Time) ([]SyncSample, int64, error) {
-	runs, next, err := nextMoof(f, off)
+func nextSync(s openedSegment, off int64, video *fmp4.InitTrack, start, from time.Time) ([]SyncSample, int64, error) {
+	runs, next, err := nextMoof(s.file, off)
+	if err == nil {
+		err = inBounds(runs, func(id int) (uint32, bool) { return timeScale(s.init.Tracks, id) })
+	}
 	if err != nil || !holdsSync(runs, video, from.Sub(start)) {
 		return nil, next, err
 	}
-	parts, next, err := nextFragment(f, off)
+	parts, next, err := nextFragment(s.file, off)
 	return syncOf(parts, video, start), next, err
 }
 
@@ -99,7 +109,7 @@ func videoTrack(init *fmp4.Init) *fmp4.InitTrack {
 // that may lie at from (relative to the segment) or after it.
 func holdsSync(runs []*trackRun, video *fmp4.InitTrack, from time.Duration) bool {
 	for _, r := range runs {
-		if r.id == video.ID && r.sync && int64(r.lastDTS()) >= toTrackUnits(from, video.TimeScale) { //nolint:gosec // decode times of recordings fit in int64
+		if r.id == video.ID && r.sync && int64(r.lastDTS()) >= toTrackUnits(from, video.TimeScale) { //nolint:gosec // checkDecodeTime
 			return true
 		}
 	}
@@ -119,7 +129,7 @@ func syncOf(parts fmp4.Parts, video *fmp4.InitTrack, start time.Time) (out []Syn
 }
 
 func syncOfRun(t *fmp4.PartTrack, video *fmp4.InitTrack, start time.Time) (out []SyncSample) {
-	dts := int64(t.BaseTime) //nolint:gosec // decode times of recordings fit in int64
+	dts := int64(t.BaseTime) //nolint:gosec // checkDecodeTime
 	for _, s := range t.Samples {
 		if !s.IsNonSyncSample {
 			out = append(out, SyncSample{At: start.Add(fromTrackUnits(dts, video.TimeScale)), Codec: video.Codec, Payload: s.Payload})

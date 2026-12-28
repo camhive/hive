@@ -88,6 +88,30 @@ func (p *execProcess) Stop() error {
 	return nil
 }
 
+// dumpGrace is how long a Hive may take to write what its goroutines do.
+const dumpGrace = 10 * time.Second
+
+// Abort implements Process: it asks the Hive what it is doing, which ends it,
+// and kills it when there is no way to ask or no end.
+func (p *execProcess) Abort() (asked bool) {
+	p.once.Do(func() {
+		if askGoroutines(p.cmd.Process) == nil {
+			select {
+			case <-p.done:
+				asked = true
+				return
+			case <-time.After(min(dumpGrace, p.grace)):
+			}
+		}
+		_ = p.cmd.Process.Kill()
+		<-p.done
+	})
+	return asked
+}
+
+// maxAnswer is what every updater, back to the first, reads of /healthz.
+const maxAnswer = 1 << 16
+
 // HTTPHealth asks the Hive's loopback API (e.g. http://127.0.0.1:16016).
 func HTTPHealth(base string, client *http.Client) HealthFunc {
 	if client == nil {
@@ -104,11 +128,16 @@ func HTTPHealth(base string, client *http.Client) HealthFunc {
 		}
 		defer func() { _ = resp.Body.Close() }()
 		var body struct {
-			Status    string `json:"status"`
-			Version   string `json:"version"`
-			Recording int    `json:"recording"`
+			Status       string   `json:"status"`
+			Version      string   `json:"version"`
+			Recording    int      `json:"recording"`
+			Cameras      []Camera `json:"cameras"`
+			Rules        []string `json:"refusal_rules"`
+			NotRecording struct {
+				Reason string `json:"reason"`
+			} `json:"not_recording"`
 		}
-		if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&body) != nil || body.Status != "ok" {
+		if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(&body) != nil || body.Status != "ok" {
 			return Health{}, fmt.Errorf("update: hive not healthy (http %d)", resp.StatusCode)
 		}
 		// The hive prints "1.2.3 (commit, date)", as `hive --version` does.
@@ -120,7 +149,8 @@ func HTTPHealth(base string, client *http.Client) HealthFunc {
 		if err != nil {
 			return Health{}, err
 		}
-		return Health{Version: v, Recording: body.Recording}, nil
+		return Health{Version: v, Recording: body.Recording, Cameras: body.Cameras, Rules: body.Rules,
+			WaitsForDisk: body.Cameras == nil && body.NotRecording.Reason == "disk_not_mounted"}, nil
 	}
 }
 

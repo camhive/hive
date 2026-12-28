@@ -80,6 +80,14 @@ twice the frame rate where it is counted in frames, and switch off *smart
 codecs* such as H.264+ or H.265+. Person detection
 [needs it](#person-detection-and-the-cameras-video).
 
+Give the **main stream** an I-frame interval too: 2 to 4 seconds is good, 10
+is fine. To show a moment of a recording the app needs every picture since the
+last I-frame before it. With long intervals each jump on the timeline takes
+longer, and when those pictures are more than about 150 MB (at 8 Mbit/s two and
+a half minutes of them, at 50 Mbit/s 24 seconds) Chrome refuses them and the app
+says that the keyframes are too far apart. Nothing is lost: an
+[export](live-and-archive.md#export) of that moment works.
+
 ## Enable, edit, remove
 
 - **Enabled** (*Turn off* / *Turn on* on the opened camera) means the hive

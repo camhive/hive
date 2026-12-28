@@ -59,7 +59,7 @@ describe("deleting recordings (ADR-0016)", () => {
     await waitFor(() => expect(bodies).toHaveLength(2));
     expect(bodies[1]).toEqual({ ...bodies[0], dry_run: false });
     expect(await screen.findByRole("status")).toHaveTextContent("Deleted 4 files (2.5 GB)");
-    expect(screen.getByRole("status")).toHaveTextContent("1 file still being recorded");
+    expect(screen.getByRole("status")).toHaveTextContent("1 file is still being recorded or could not be removed yet");
   });
 
   it("asks for the hive's name before deleting everything on all cameras, and a changed choice needs a new preview", async () => {

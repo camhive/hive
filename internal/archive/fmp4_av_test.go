@@ -11,7 +11,7 @@ import (
 	"github.com/camhive/hive/internal/archive"
 )
 
-// A segment's length is its video's length. Seen on the dev stack: with a
+// A segment's length is that of its longest track, whichever comes first. Seen on the dev stack: with a
 // camera's audio track in the file, 10 s segments were counted as 7.3 s and
 // the timeline showed gaps between every segment.
 func TestFMP4DurationCountsTheTrackWhateverComesFirst(t *testing.T) {
@@ -42,7 +42,7 @@ func TestFMP4DurationCountsTheTrackWhateverComesFirst(t *testing.T) {
 		}
 	}
 	got, err := archive.FMP4Duration(buf.Bytes())
-	if err != nil || got != 2*time.Second {
-		t.Fatalf("duration = %v, %v; want 2s", got, err)
+	if err != nil || got != 3*time.Second {
+		t.Fatalf("duration = %v, %v; want the 3 s of its sound", got, err)
 	}
 }

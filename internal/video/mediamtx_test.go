@@ -50,7 +50,7 @@ func TestBaseYAMLEnablesOnlyWhatTheHiveUses(t *testing.T) {
 		"rtmp: no", "hls: no", "srt: no", "moq: no",
 		// The Hive reads the archive itself (ADR-0019 §6).
 		"playback: no",
-		"paths: {}",
+		"paths:\n  hive/alive:\n    source: publisher\n    record: no\n",
 	} {
 		if !strings.Contains(y, want) {
 			t.Errorf("yaml missing %q\n%s", want, y)
@@ -225,8 +225,8 @@ func TestBaseYAMLRendersICEServersForTURN(t *testing.T) {
 	y := cfg.baseYAML(testPub)
 	for _, want := range []string{
 		"webrtcICEServers2:",
-		"  - url: turn:turn.camhive.app:3478\n    username: hive\n    password: s3cret\n",
-		"  - url: stun:stun.camhive.app:3478\n",
+		"  - url: \"turn:turn.camhive.app:3478\"\n    username: \"hive\"\n    password: \"s3cret\"\n",
+		"  - url: \"stun:stun.camhive.app:3478\"\n",
 	} {
 		if !strings.Contains(y, want) {
 			t.Errorf("yaml missing %q\n%s", want, y)

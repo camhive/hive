@@ -1,6 +1,8 @@
 package archive_test
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -141,8 +143,9 @@ func TestReconcileMakesTheIndexMatchTheFiles(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(root, "cam_a", "sub"), 0o750)
 	files := []string{"2026-11-09_10-00-00-000000.mp4", "2026-11-09_10-10-00-000000.mp4", "2026-11-09_10-20-00-000000.mp4"}
 	for _, f := range files {
-		_ = os.WriteFile(filepath.Join(dir, f), buildFMP4(t, 90000, 3000, []fragment{{samples: 30}}), 0o600)
+		_ = os.WriteFile(filepath.Join(dir, f), buildFMP4(t, 90000, 3000, []fragment{{samples: 30, explicitDur: 3000}}), 0o600)
 	}
+	archive.Watched(t, idx, root)
 	_ = os.WriteFile(filepath.Join(dir, "junk.txt"), []byte("x"), 0o600)
 
 	rep, err := idx.Reconcile(ctx, root)
@@ -175,11 +178,16 @@ func TestReconcileMakesTheIndexMatchTheFiles(t *testing.T) {
 	}
 }
 
+// held is a segment in memory.
+type held struct{ *bytes.Reader }
+
+func (held) Close() error { return nil }
+
 // The samples behind FMP4Duration one by one, in order: a recorder that
 // dropped frames shows as one long sample, which a total cannot show.
 func TestFMP4SampleDurationsListsEverySample(t *testing.T) {
 	data := buildFMP4(t, 90000, 6000, []fragment{{samples: 2, explicitDur: 3000}, {samples: 3}})
-	got, err := archive.FMP4SampleDurations(data)
+	got, err := archive.FMP4SampleDurations(held{bytes.NewReader(data)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,8 +203,11 @@ func TestFMP4SampleDurationsListsEverySample(t *testing.T) {
 	if diff := sum - total; diff < -time.Microsecond || diff > time.Microsecond {
 		t.Fatalf("samples add up to %v, FMP4Duration says %v", sum, total)
 	}
-	if _, err := archive.FMP4SampleDurations([]byte("not an mp4 at all")); err == nil {
+	if _, err := archive.FMP4SampleDurations(held{bytes.NewReader([]byte("not an mp4 at all"))}); err == nil {
 		t.Fatal("garbage must error")
+	}
+	if got, err := archive.FMP4SampleDurations(held{bytes.NewReader(buildFMP4(t, 0, 0, []fragment{{samples: 1}}))}); err == nil {
+		t.Fatalf("no timescale and no error: %v", got)
 	}
 }
 
@@ -236,25 +247,29 @@ func buildFMP4(t *testing.T, timescale, defaultDur uint32, frags []fragment) []b
 	moov := box("moov", box("mvhd", u32(0), make([]byte, 96)), trak, mvex)
 	out := box("ftyp", []byte("iso5"), u32(0), []byte("iso5"))
 	out = append(out, moov...)
+	base := uint32(0)
 	for _, f := range frags {
 		tfhd := box("tfhd", u32(0x020000), u32(1)) // default-base-is-moof, track 1
-		var trun []byte
-		if f.explicitDur != 0 {
-			// flags: data-offset-present (0x1) | sample-duration-present (0x100)
-			trun = append(trun, u32(0x101)...)
-			trun = append(trun, u32(uint32(f.samples))...)
-			trun = append(trun, u32(0)...)
-			for range f.samples {
-				trun = append(trun, u32(f.explicitDur)...)
+		// flags: data-offset-present (0x1), sample-duration-present (0x100)
+		// if it is said, sample-size-present (0x200): a byte each
+		moof := func(offset int) []byte {
+			flags := uint32(0x201)
+			if f.explicitDur != 0 {
+				flags |= 0x100
 			}
-		} else {
-			trun = append(trun, u32(0x1)...)
-			trun = append(trun, u32(uint32(f.samples))...)
-			trun = append(trun, u32(0)...)
+			trun := bytes.Join([][]byte{u32(flags), u32(uint32(f.samples)), u32(uint32(offset))}, nil)
+			for range f.samples {
+				if f.explicitDur != 0 {
+					trun = append(trun, u32(f.explicitDur)...)
+				}
+				trun = append(trun, u32(1)...)
+			}
+			tfdt := box("tfdt", u32(0), u32(base))
+			return box("moof", box("mfhd", u32(0), u32(1)), box("traf", tfhd, tfdt, box("trun", trun)))
 		}
-		moof := box("moof", box("mfhd", u32(0), u32(1)), box("traf", tfhd, box("trun", trun)))
-		out = append(out, moof...)
-		out = append(out, box("mdat", make([]byte, 16))...)
+		out = append(out, moof(len(moof(0))+8)...)
+		out = append(out, box("mdat", make([]byte, f.samples))...)
+		base += uint32(f.samples) * cmp.Or(f.explicitDur, defaultDur)
 	}
 	return out
 }
@@ -271,8 +286,9 @@ func TestReconcileRereadsSegmentsFilledByAnOlderReading(t *testing.T) {
 	_ = os.MkdirAll(dir, 0o750)
 	names := []string{"2026-11-09_10-00-00-000000.mp4", "2026-11-09_10-10-00-000000.mp4"}
 	for _, f := range names {
-		_ = os.WriteFile(filepath.Join(dir, f), buildFMP4(t, 30000, 1000, []fragment{{samples: 30}}), 0o600)
+		_ = os.WriteFile(filepath.Join(dir, f), buildFMP4(t, 30000, 1000, []fragment{{samples: 30, explicitDur: 1000}}), 0o600)
 	}
+	archive.Watched(t, idx, root)
 	if _, err := idx.Reconcile(ctx, root); err != nil {
 		t.Fatal(err)
 	}
@@ -283,14 +299,14 @@ func TestReconcileRereadsSegmentsFilledByAnOlderReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep, err := idx.Reconcile(ctx, root)
-	if err != nil || rep.Updated != 2 { // the old row, and the incomplete newest as always
+	if err != nil || rep.Updated != 1 {
 		t.Fatalf("reconcile = %+v, %v", rep, err)
 	}
 	segs, _ = idx.Range(ctx, "cam_a", "main", time.Time{}, time.Now().Add(24*time.Hour))
 	if segs[0].Duration != time.Second || segs[0].Analysis != archive.AnalysisVersion {
 		t.Fatalf("re-read segment = %+v", segs[0])
 	}
-	if rep, _ := idx.Reconcile(ctx, root); rep.Updated != 1 {
+	if rep, _ := idx.Reconcile(ctx, root); rep.Updated != 0 {
 		t.Fatalf("settled rows are read again: %+v", rep)
 	}
 }

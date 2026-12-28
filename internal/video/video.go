@@ -61,6 +61,24 @@ type Status struct {
 	LoginInClear bool
 }
 
+// Uptake is what becomes of a Source at the engine, as the Hive's own pull knows it
+// (ADR-0002, second amendment of 2026-12-27).
+type Uptake int
+
+// Uptakes.
+const (
+	Untold  Uptake = iota // the engine has nothing to take yet, or it judged the stream itself
+	Taken                 // the engine takes the video of the session that runs
+	Refused               // the camera sends video, or the path is to be added, and the engine leaves that without an answer
+)
+
+// SourceUptake is the Uptake of one Source.
+type SourceUptake struct {
+	Camera CameraID
+	Stream Stream
+	Uptake Uptake
+}
+
 // Track is a stream's video as the engine receives it; zero fields
 // are unknown.
 type Track struct {

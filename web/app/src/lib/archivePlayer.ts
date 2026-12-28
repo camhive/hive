@@ -31,6 +31,14 @@ export function mimeFor(codec: string | undefined): string {
   return 'video/mp4; codecs="avc1.640028"';
 }
 
+/**
+ * The browser refused to hold more video (Chrome: 150 MB). A window begins with every picture since the
+ * keyframe before it, none of which can be dropped, so this is a camera whose keyframes are far apart.
+ */
+export function isTooMuchVideo(err: unknown): boolean {
+  return (err as { name?: string } | null)?.name === "QuotaExceededError";
+}
+
 export function playPath(camera: string, stream: string, start: Date, durationS: number): string {
   const q = new URLSearchParams({ stream, start: start.toISOString(), duration: String(Math.max(1, Math.floor(durationS))) });
   return `/v0/cameras/${encodeURIComponent(camera)}/archive/play?${q}`;

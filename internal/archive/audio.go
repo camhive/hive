@@ -3,6 +3,7 @@ package archive
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
@@ -52,27 +53,34 @@ func audioTrack(r io.Reader) (*mediaTrack, error) {
 	}
 }
 
+// maxSoundBytes is for the sound of one span: a minute of 48 kHz stereo has
+// 12 MB.
+const maxSoundBytes = 64 << 20
+
 // readPCM collects one track's samples from the fragments that follow,
 // up to the end of the input or a cut-off fragment.
 func readPCM(r io.Reader, id int) ([]byte, error) {
 	var pcm []byte
 	for {
-		moof, typ, err := readBox(r)
+		moof, typ, err := readBox(r, maxHeaderBytes)
 		if err != nil {
 			return pcm, endOfInput(err)
 		}
 		if typ != "moof" {
 			continue
 		}
-		mdat, _, err := readBox(r)
+		mdat, _, err := readBox(r, maxSpanFragmentBytes)
 		if err != nil {
 			return pcm, endOfInput(err) // a cut-off fragment: what came before is the answer
 		}
-		var parts fmp4.Parts
-		if parts.Unmarshal(append(moof, mdat...)) != nil {
+		parts, err := decodeParts(append(moof, mdat...))
+		if err != nil {
 			continue
 		}
 		pcm = appendTrackSamples(pcm, parts, id)
+		if len(pcm) > maxSoundBytes {
+			return nil, fmt.Errorf("%w: more than %d bytes of sound", ErrDamaged, maxSoundBytes)
+		}
 	}
 }
 

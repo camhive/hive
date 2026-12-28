@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { dayStrip } from "@/lib/archive";
+import { centreInRow } from "@/lib/centreInRow";
 
 type Props = {
   /** Days with footage, `YYYY-MM-DD`. */
@@ -19,10 +20,11 @@ export function DayStrip({ footage, day, today, onPick }: Props) {
   const { t, i18n } = useTranslation();
   const days = useMemo(() => dayStrip(footage, today), [footage, today]);
   const chosen = useRef<HTMLButtonElement>(null);
-  useEffect(() => { chosen.current?.scrollIntoView?.({ block: "nearest", inline: "center" }); }, [day, days.length]);
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (row.current && chosen.current) centreInRow(row.current, chosen.current); }, [day, days.length]);
   const lang = i18n.language;
   return (
-    <div className="flex gap-1 overflow-x-auto pb-1" data-testid="calendar" role="group" aria-label={t("archive.calendar")}>
+    <div ref={row} className="relative flex gap-1 overflow-x-auto pb-1" data-testid="calendar" role="group" aria-label={t("archive.calendar")}>
       {days.map((d) => {
         const selected = d.key === day;
         const pickable = d.footage || d.key === today;

@@ -3,10 +3,6 @@ package video
 import (
 	"context"
 	"errors"
-	"net"
-	"net/http"
-	"net/http/httptest"
-	"strconv"
 	"testing"
 
 	"github.com/camhive/hive/internal/pull"
@@ -15,21 +11,18 @@ import (
 // The engine lists a path that nobody publishes to, or does not know it:
 // either way a source of the Hive says why, and another one is not found.
 func TestStatusOfAPathWithoutAPublisher(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v3/paths/get/listed/main" {
-			w.WriteHeader(http.StatusNotFound)
-			return
+	m, _ := running(t, func(call string) string {
+		if call != "GET paths/get/listed/main" {
+			return "404"
 		}
-		_, _ = w.Write([]byte(`{"name":"listed/main","ready":false}`))
-	}))
-	defer srv.Close()
-	host, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	apiPort, _ := strconv.Atoi(port)
+		return `{"name":"listed/main","ready":false}`
+	})
 	h := &pullHandle{}
 	h.failure.Store(&pull.Failure{Reason: pull.LoginRefused})
 	h.inClear.Store(true)
-	m := &MediaMTX{MediaMTXConfig: MediaMTXConfig{Host: host, APIPort: apiPort}, client: srv.Client(), proc: &process{},
-		pulls: map[string]*pullHandle{"listed/main": h, "unlisted/main": h}}
+	m.pulls["listed/main"], m.pulls["unlisted/main"] = h, h
+	h.cancel, h.done = func() {}, make(chan struct{})
+	close(h.done)
 
 	for _, cam := range []CameraID{"listed", "unlisted"} {
 		st, err := m.Status(context.Background(), cam, Main)

@@ -116,11 +116,13 @@ func newOldHive(t *testing.T, copies int) oldHive {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	idx := archive.NewIndex(st, archive.WithOpener(vault.OpenSegment))
+	now := time.Now()
+	idx := archive.NewIndex(st, archive.WithOpener(vault.OpenSegment), archive.WithClock(func() time.Time { return now }))
 	if _, err := idx.Reconcile(context.Background(), paths.Archive); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := idx.Seal(context.Background(), paths.Archive, vault.Recipient(), time.Now().Add(time.Hour)); err != nil {
+	now = now.Add(time.Hour) // nobody wrote on
+	if _, err := idx.Seal(context.Background(), paths.Archive, vault.Recipient()); err != nil {
 		t.Fatal(err)
 	}
 	return h

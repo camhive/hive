@@ -36,8 +36,6 @@ func TestJudgeRefuses(t *testing.T) {
 	end := w0.Add(150 * time.Second)
 	gap := seg(0, 60, 60)
 	gap.Samples[300] = 3 * frame // two frames lost in the middle
-	notIndexed := seg(-5, 60, 55)
-	notIndexed.Indexed = false
 	cases := map[string]struct {
 		files []File
 		want  string
@@ -49,7 +47,6 @@ func TestJudgeRefuses(t *testing.T) {
 		"behind at the end":  {[]File{seg(0, 60, 60), seg(60, 80, 150)}, "10.0 s behind"},
 		"not written lately": {[]File{seg(0, 60, 60), seg(60, 90, 140)}, "last written 10.0 s before"},
 		"frames lost":        {[]File{gap, seg(60, 90, 150)}, "a frame of 200 ms"},
-		"index starved":      {[]File{notIndexed, seg(55, 95, 150)}, "not in the index 95.0 s after"},
 	}
 	for name, tc := range cases {
 		got := Judge(tc.files, w0, end, time.Minute, 15)
@@ -59,13 +56,16 @@ func TestJudgeRefuses(t *testing.T) {
 	}
 }
 
-// A segment closed less than the index's interval ago need not be indexed
-// yet.
-func TestJudgeGivesTheIndexItsInterval(t *testing.T) {
-	a := seg(0, 120, 120)
+// The index calls a segment closed in the second pass that finds it as it
+// is; one not indexed long after that is an index that starves.
+func TestJudgeGivesTheIndexItsTwoPasses(t *testing.T) {
+	a := seg(0, 60, 60)
 	a.Indexed = false
-	if got := Judge([]File{a, seg(120, 30, 150)}, w0, w0.Add(150*time.Second), 2*time.Minute, 15); got != "" {
-		t.Fatalf("judge = %q", got)
+	for closed, want := range map[float64]string{150: "", 151: "not in the index 151.0 s after"} {
+		got := Judge([]File{a, seg(60, closed, 60+closed)}, w0, w0.Add(time.Duration(60+closed)*time.Second), time.Minute, 15)
+		if (got == "") != (want == "") || !strings.Contains(got, want) {
+			t.Errorf("%v s after it closed: judge = %q, want %q", closed, got, want)
+		}
 	}
 }
 

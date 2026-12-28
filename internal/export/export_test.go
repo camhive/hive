@@ -99,8 +99,9 @@ func TestGetUnknownAndListByOwner(t *testing.T) {
 		t.Fatalf("unknown: %v", err)
 	}
 	a, _ := m.Start(context.Background(), export.Request{Camera: "c", Stream: "main", Start: time.Now(), Duration: time.Second, Owner: "acc_a"})
-	_, _ = m.Start(context.Background(), export.Request{Camera: "c", Stream: "main", Start: time.Now(), Duration: time.Second, Owner: "acc_b"})
+	b, _ := m.Start(context.Background(), export.Request{Camera: "c", Stream: "main", Start: time.Now(), Duration: time.Second, Owner: "acc_b"})
 	waitStatus(t, m, a.ID, export.StatusDone)
+	waitStatus(t, m, b.ID, export.StatusDone) // it writes into the test's directory until then
 	if list, err := m.List(ctx, "acc_a"); err != nil || len(list) != 1 || list[0].ID != a.ID {
 		t.Fatalf("list = %+v", list)
 	}
